@@ -1,0 +1,50 @@
+<UserControl x:Class="DBManager.Desktop.Documents.DataDocument"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <DockPanel Background="White">
+        <Border x:Name="ColorBar" DockPanel.Dock="Top" Height="3" />
+        <Border DockPanel.Dock="Top" Padding="6,4" BorderBrush="{StaticResource LineBrush}" BorderThickness="0,0,0,1">
+            <DockPanel LastChildFill="True">
+                <StackPanel Orientation="Horizontal" DockPanel.Dock="Right">
+                    <TextBlock Text="Rows" VerticalAlignment="Center" Margin="12,0,6,0" Foreground="{StaticResource MutedBrush}" />
+                    <TextBox x:Name="TopBox" Width="60" Text="200" AutomationProperties.Name="Maximum rows" KeyDown="OnFilterKey" />
+                    <Button x:Name="RefreshButton" Content="Refresh" Margin="6,0,0,0" Click="OnRefresh" ToolTip="Load the rows again" />
+                </StackPanel>
+                <StackPanel Orientation="Horizontal" DockPanel.Dock="Left">
+                    <Button x:Name="SaveButton" Style="{StaticResource PrimaryButton}" Content="Save changes" Click="OnSave" IsEnabled="False" ToolTip="Save all changes together (Ctrl+S)" />
+                    <Button x:Name="DiscardButton" Content="Discard" Margin="6,0,0,0" Click="OnDiscard" IsEnabled="False" />
+                    <Button x:Name="AddButton" Content="Add row" Margin="12,0,0,0" Click="OnAdd" />
+                    <Button x:Name="DeleteButton" Content="Delete rows" Margin="6,0,0,0" Click="OnDelete" ToolTip="Mark the selected rows for deletion (Delete)" />
+                    <TextBlock Text="WHERE" VerticalAlignment="Center" Margin="16,0,6,0" Foreground="{StaticResource MutedBrush}" />
+                </StackPanel>
+                <TextBox x:Name="FilterBox" FontFamily="{StaticResource CodeFont}" KeyDown="OnFilterKey" AutomationProperties.Name="Filter"
+                         ToolTip="A condition, for example: Price > 100 AND Name LIKE 'A%'. Press Enter to apply." />
+            </DockPanel>
+        </Border>
+        <Border x:Name="NoticeBar" DockPanel.Dock="Top" Visibility="Collapsed" Background="{StaticResource WarningSoftBrush}" Padding="10,6">
+            <TextBlock x:Name="NoticeText" Foreground="{StaticResource WarningBrush}" TextWrapping="Wrap" />
+        </Border>
+        <Border DockPanel.Dock="Bottom" Background="{StaticResource SurfaceBrush}" BorderBrush="{StaticResource LineBrush}" BorderThickness="0,1,0,0" Padding="10,4">
+            <DockPanel>
+                <TextBlock DockPanel.Dock="Right" Text="Ctrl+0 sets a cell to NULL" Foreground="{StaticResource MutedBrush}" />
+                <TextBlock x:Name="StatusText" Text="Loading..." />
+            </DockPanel>
+        </Border>
+        <DataGrid x:Name="Grid" HeadersVisibility="All" RowHeaderWidth="26" SelectionUnit="CellOrRowHeader" SelectionMode="Extended" FontSize="12.5"
+                  CanUserSortColumns="False" EnableColumnVirtualization="True" PreviewKeyDown="OnGridKey" BeginningEdit="OnBeginningEdit">
+            <DataGrid.RowStyle>
+                <Style TargetType="DataGridRow">
+                    <Setter Property="ToolTip" Value="{Binding Error}" />
+                    <Style.Triggers>
+                        <DataTrigger Binding="{Binding State}" Value="Added"><Setter Property="Background" Value="{StaticResource SuccessSoftBrush}" /></DataTrigger>
+                        <DataTrigger Binding="{Binding State}" Value="Changed"><Setter Property="Background" Value="{StaticResource WarningSoftBrush}" /></DataTrigger>
+                        <DataTrigger Binding="{Binding State}" Value="Deleted">
+                            <Setter Property="Background" Value="{StaticResource DangerSoftBrush}" />
+                            <Setter Property="Opacity" Value="0.6" />
+                        </DataTrigger>
+                    </Style.Triggers>
+                </Style>
+            </DataGrid.RowStyle>
+        </DataGrid>
+    </DockPanel>
+</UserControl>

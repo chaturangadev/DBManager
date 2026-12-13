@@ -1,0 +1,33 @@
+<Window x:Class="DBManager.Desktop.Dialogs.BackupWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Back up database" Width="640" SizeToContent="Height" ResizeMode="NoResize" WindowStartupLocation="CenterOwner" Style="{StaticResource DialogStyle}">
+    <StackPanel Margin="20">
+        <TextBlock x:Name="HeadingText" Style="{StaticResource Heading}" Margin="0,0,0,14" />
+        <StackPanel x:Name="Form">
+            <TextBlock Text="Type" Margin="0,0,0,5" />
+            <ComboBox x:Name="TypeBox" SelectedIndex="0" SelectionChanged="OnTypeChanged" AutomationProperties.Name="Backup type">
+                <ComboBoxItem Content="Full" />
+                <ComboBoxItem Content="Differential (changes since the last full backup)" />
+                <ComboBoxItem Content="Transaction log" />
+            </ComboBox>
+            <TextBlock Text="Save to this file on the server" Margin="0,12,0,5" />
+            <DockPanel>
+                <Button x:Name="BrowseButton" DockPanel.Dock="Right" Content="Browse..." Margin="8,0,0,0" Click="OnBrowse" />
+                <TextBox x:Name="PathBox" AutomationProperties.Name="Backup file" />
+            </DockPanel>
+            <TextBlock Style="{StaticResource Muted}" Margin="0,5,0,0" x:Name="PathNote" />
+            <CheckBox x:Name="CopyOnlyBox" Margin="0,14,0,0" IsChecked="True" Content="Copy-only: don't affect your regular backup schedule" />
+            <CheckBox x:Name="CompressBox" Margin="0,8,0,0" Content="Compress" />
+            <CheckBox x:Name="ChecksumBox" Margin="0,8,0,0" IsChecked="True" Content="Add checksums to detect damage" />
+            <CheckBox x:Name="VerifyBox" Margin="0,8,0,0" IsChecked="True" Content="Verify the file when finished" />
+            <CheckBox x:Name="OverwriteBox" Margin="0,8,0,0" Content="Overwrite the file if it exists (otherwise this backup is added to it)" />
+        </StackPanel>
+        <ProgressBar x:Name="Progress" Height="8" Margin="0,18,0,0" Visibility="Hidden" AutomationProperties.Name="Progress" />
+        <TextBlock x:Name="StatusText" Margin="0,8,0,0" TextWrapping="Wrap" MinHeight="18" AutomationProperties.LiveSetting="Polite" />
+        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,12,0,0">
+            <Button x:Name="StartButton" Style="{StaticResource PrimaryButton}" Content="Back up" IsDefault="True" Click="OnStart" />
+            <Button x:Name="CloseButton" Content="Cancel" Margin="8,0,0,0" Click="OnClose" />
+        </StackPanel>
+    </StackPanel>
+</Window>

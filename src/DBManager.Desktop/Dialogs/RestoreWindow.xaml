@@ -1,0 +1,55 @@
+<Window x:Class="DBManager.Desktop.Dialogs.RestoreWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Restore database" Width="820" Height="700" MinWidth="640" MinHeight="560" WindowStartupLocation="CenterOwner" Style="{StaticResource DialogStyle}">
+    <DockPanel Margin="20">
+        <StackPanel DockPanel.Dock="Bottom">
+            <ProgressBar x:Name="Progress" Height="8" Margin="0,14,0,0" Visibility="Hidden" AutomationProperties.Name="Progress" />
+            <TextBlock x:Name="StatusText" Margin="0,8,0,0" TextWrapping="Wrap" MinHeight="18" AutomationProperties.LiveSetting="Polite" />
+            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,10,0,0">
+                <Button x:Name="StartButton" Style="{StaticResource PrimaryButton}" Content="Restore" IsEnabled="False" Click="OnStart" />
+                <Button x:Name="CloseButton" Content="Cancel" Margin="8,0,0,0" Click="OnClose" />
+            </StackPanel>
+        </StackPanel>
+        <Grid x:Name="Form">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" /><RowDefinition Height="Auto" /><RowDefinition Height="*" /><RowDefinition Height="Auto" /><RowDefinition Height="*" /><RowDefinition Height="Auto" />
+            </Grid.RowDefinitions>
+            <StackPanel>
+                <TextBlock x:Name="PathLabel" Margin="0,0,0,5" />
+                <DockPanel>
+                    <Button x:Name="ReadButton" DockPanel.Dock="Right" Content="Read file" Margin="8,0,0,0" Click="OnRead" />
+                    <Button x:Name="BrowseButton" DockPanel.Dock="Right" Content="Browse..." Margin="8,0,0,0" Click="OnBrowse" />
+                    <TextBox x:Name="PathBox" KeyDown="OnPathKey" TextChanged="OnPathChanged" AutomationProperties.Name="Backup file" />
+                </DockPanel>
+            </StackPanel>
+            <TextBlock Grid.Row="1" Text="Backups in the file" Margin="0,14,0,5" />
+            <DataGrid Grid.Row="2" x:Name="SetGrid" BorderThickness="1" IsReadOnly="True" SelectionMode="Single" SelectionChanged="OnSetSelected" AutomationProperties.Name="Backups in the file">
+                <DataGrid.Columns>
+                    <DataGridTextColumn Header="#" Binding="{Binding Position}" Width="35" />
+                    <DataGridTextColumn Header="Type" Binding="{Binding Type}" Width="90" />
+                    <DataGridTextColumn Header="Database" Binding="{Binding Database}" Width="*" />
+                    <DataGridTextColumn Header="Server" Binding="{Binding Server}" Width="*" />
+                    <DataGridTextColumn Header="Finished" Binding="{Binding Finished, StringFormat=yyyy-MM-dd HH:mm:ss}" Width="140" />
+                    <DataGridTextColumn Header="Version" Binding="{Binding Version}" Width="90" />
+                </DataGrid.Columns>
+            </DataGrid>
+            <StackPanel Grid.Row="3" Margin="0,14,0,10">
+                <TextBlock Text="Restore as database" Margin="0,0,0,5" />
+                <TextBox x:Name="TargetBox" TextChanged="OnTargetChanged" AutomationProperties.Name="Restore as database" />
+                <TextBlock x:Name="TargetNote" Style="{StaticResource Muted}" Margin="0,5,0,0" />
+            </StackPanel>
+            <DataGrid Grid.Row="4" x:Name="FileGrid" BorderThickness="1" SelectionMode="Single" CanUserSortColumns="False" AutomationProperties.Name="Database files">
+                <DataGrid.Columns>
+                    <DataGridTextColumn Header="File" Binding="{Binding LogicalName, Mode=OneWay}" IsReadOnly="True" Width="170" />
+                    <DataGridTextColumn Header="Type" Binding="{Binding Type, Mode=OneWay}" IsReadOnly="True" Width="70" />
+                    <DataGridTextColumn Header="Restore to (on the server)" Binding="{Binding Target, UpdateSourceTrigger=PropertyChanged}" Width="*" />
+                </DataGrid.Columns>
+            </DataGrid>
+            <StackPanel Grid.Row="5" Margin="0,12,0,0">
+                <CheckBox x:Name="CloseConnectionsBox" IsChecked="True" Content="Disconnect anyone using the database" />
+                <CheckBox x:Name="NoRecoveryBox" Margin="0,8,0,0" Content="Leave it waiting for more backups (differential or log). It can't be used until the last one is restored." />
+            </StackPanel>
+        </Grid>
+    </DockPanel>
+</Window>

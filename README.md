@@ -1,0 +1,67 @@
+# DBManager
+
+A lightweight, portable alternative to SSMS. One exe, nothing to install. SQL Server is supported now; the code is
+structured so PostgreSQL, MySQL and SQLite can be added.
+
+## Get it
+
+```powershell
+.\publish.ps1
+```
+
+| File in `artifacts\` | Needs on the PC |
+|---|---|
+| `DBManager.exe` | 64-bit Windows 10 or 11 |
+| `DBManager-small.exe` | The same, plus the .NET 10 Desktop Runtime |
+
+Building needs the .NET 10 SDK.
+
+## What it does
+
+- **Connections:** Windows or SQL Server login, saved with encrypted passwords. Give each server a colour, and mark production as read-only.
+- **Object Explorer:** databases, tables, columns, keys, indexes, triggers, views, procedures, functions and logins. Right-click for actions.
+- **Queries:** several result grids, messages, `GO` batches, error lines you can double-click, stop, completion, execution plans saved as `.sqlplan`, history.
+- **Backup and restore:** full, differential and log backups with progress and verification; restore as a copy or over an existing database.
+- **Edit rows:** changes are saved together or not at all, and someone else's change to the same row is never overwritten.
+- **Table designer:** shows the script before running it, and undoes everything if any step fails.
+- **Script objects** as CREATE, ALTER, DROP, SELECT, INSERT, UPDATE, DELETE or EXEC.
+- **Export** results to Excel, CSV, JSON or INSERT statements.
+- **Activity:** sessions, blocking, and ending a session.
+
+## Shortcuts
+
+| Keys | Action |
+|---|---|
+| F5 or Ctrl+Enter | Run the selection, or everything |
+| Esc | Stop |
+| Ctrl+Space | Suggestions (Enter or Tab accepts) |
+| Ctrl+/ | Comment or uncomment lines |
+| Ctrl+F | Find |
+| Ctrl+mouse wheel | Text size |
+| Ctrl+N, Ctrl+O, Ctrl+S, Ctrl+W | New, open, save, close tab |
+| Ctrl+0 | Set a cell to NULL when editing rows |
+
+## Good to know
+
+- **Settings** are in `%AppData%\DBManager`. To keep them with the exe instead, for example on a USB stick, create a folder named
+  `DBManagerData` beside it. Passwords are encrypted for one Windows user on one PC, so enter them again elsewhere.
+- **Backup paths are on the server**, not on your PC, because SQL Server itself writes the file.
+- **Read-only connections** protect against accidents, not attackers. For real protection, use a login with limited rights.
+- **Results stop at 100,000 rows** each, and the app says when that happens. Change `MaxRows` in `settings.json`.
+- **Query history** is stored as plain text. Scripts that mention a password are never stored.
+- **Not supported yet:** changing identity or formulas on existing columns, renaming tables, backups split over several files, SQL Agent,
+  and a graphical plan viewer. Table scripts list anything they leave out, such as partitioning.
+
+## Code
+
+| Project | Holds |
+|---|---|
+| `src/DBManager.Core` | Engine-independent contracts, export, completion, settings |
+| `src/DBManager.SqlServer` | Everything specific to SQL Server |
+| `src/DBManager.Desktop` | The WPF app |
+| `tests/DBManager.Tests` | Unit tests, and integration tests against `localhost` and `localhost\SQL2025` |
+
+`dotnet test` creates and deletes its own `DBManagerTest_*` databases and touches nothing else.
+
+**Adding an engine:** create a project that implements `IDbProvider` and its services from `Contracts.cs`, then add it to
+`AppServices.Providers`. The connection window needs an engine selector at that point. `Capabilities` hides features the engine doesn't have.

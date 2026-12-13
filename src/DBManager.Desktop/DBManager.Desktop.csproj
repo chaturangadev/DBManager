@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <AssemblyName>DBManager</AssemblyName>
+    <RootNamespace>DBManager.Desktop</RootNamespace>
+    <ApplicationIcon>app.ico</ApplicationIcon>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <InvariantGlobalization>false</InvariantGlobalization>
+    <TieredPGO>false</TieredPGO>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\DBManager.Core\DBManager.Core.csproj" />
+    <ProjectReference Include="..\DBManager.SqlServer\DBManager.SqlServer.csproj" />
+    <PackageReference Include="AvalonEdit" />
+  </ItemGroup>
+</Project>

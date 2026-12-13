@@ -1,0 +1,85 @@
+<UserControl x:Class="DBManager.Desktop.Documents.QueryDocument"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:edit="http://icsharpcode.net/sharpdevelop/avalonedit"
+             xmlns:core="clr-namespace:DBManager.Core;assembly=DBManager.Core">
+    <DockPanel Background="White">
+        <Border x:Name="ColorBar" DockPanel.Dock="Top" Height="3" />
+        <Border DockPanel.Dock="Top" Padding="6,4" BorderBrush="{StaticResource LineBrush}" BorderThickness="0,0,0,1">
+            <DockPanel>
+                <StackPanel Orientation="Horizontal" DockPanel.Dock="Left">
+                    <Button x:Name="RunButton" Style="{StaticResource PrimaryButton}" Click="OnRun" ToolTip="Run the selection, or everything (F5)">
+                        <StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource Icon}" FontSize="12" Text="&#xE768;" Margin="0,0,6,0" /><TextBlock Text="Run" /></StackPanel>
+                    </Button>
+                    <Button x:Name="StopButton" Margin="6,0,0,0" Click="OnStop" IsEnabled="False" ToolTip="Stop the running query (Esc)">
+                        <StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource Icon}" FontSize="12" Text="&#xE71A;" Margin="0,0,6,0" /><TextBlock Text="Stop" /></StackPanel>
+                    </Button>
+                    <ComboBox x:Name="DatabaseBox" Width="210" Margin="12,0,0,0" SelectionChanged="OnDatabaseChanged" DropDownOpened="OnDatabaseOpened"
+                              ToolTip="Database" AutomationProperties.Name="Database" />
+                    <ComboBox x:Name="PlanBox" Width="140" Margin="6,0,0,0" SelectedIndex="0" AutomationProperties.Name="Execution plan"
+                              ToolTip="Estimated plans don't run the query. Actual plans run it.">
+                        <ComboBoxItem Content="No plan" />
+                        <ComboBoxItem Content="Estimated plan" />
+                        <ComboBoxItem Content="Actual plan" />
+                    </ComboBox>
+                    <Button x:Name="ExportButton" Margin="6,0,0,0" Click="OnExport" IsEnabled="False" ToolTip="Export the selected result">
+                        <StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource Icon}" FontSize="12" Text="&#xEDE1;" Margin="0,0,6,0" /><TextBlock Text="Export" /></StackPanel>
+                    </Button>
+                </StackPanel>
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                    <Border x:Name="TransactionBadge" Visibility="Collapsed" Background="{StaticResource WarningSoftBrush}" CornerRadius="4" Padding="8,3" VerticalAlignment="Center"
+                            ToolTip="This tab has an open transaction. Run COMMIT or ROLLBACK to finish it.">
+                        <TextBlock Text="Open transaction" Foreground="{StaticResource WarningBrush}" FontWeight="SemiBold" />
+                    </Border>
+                    <Border x:Name="ReadOnlyBadge" Visibility="Collapsed" Background="{StaticResource DangerSoftBrush}" CornerRadius="4" Padding="8,3" Margin="6,0,0,0" VerticalAlignment="Center">
+                        <TextBlock Text="Read-only" Foreground="{StaticResource DangerBrush}" FontWeight="SemiBold" />
+                    </Border>
+                </StackPanel>
+            </DockPanel>
+        </Border>
+
+        <Border DockPanel.Dock="Bottom" Background="{StaticResource SurfaceBrush}" BorderBrush="{StaticResource LineBrush}" BorderThickness="0,1,0,0" Padding="10,4">
+            <DockPanel>
+                <TextBlock x:Name="ServerText" DockPanel.Dock="Right" Foreground="{StaticResource MutedBrush}" />
+                <TextBlock x:Name="StatusText" Text="Ready" TextTrimming="CharacterEllipsis" AutomationProperties.LiveSetting="Polite" />
+            </DockPanel>
+        </Border>
+
+        <Grid>
+            <Grid.RowDefinitions>
+                <RowDefinition x:Name="EditorRow" Height="*" MinHeight="60" />
+                <RowDefinition Height="4" />
+                <RowDefinition x:Name="ResultRow" Height="0" />
+            </Grid.RowDefinitions>
+            <edit:TextEditor x:Name="Editor" FontFamily="{StaticResource CodeFont}" ShowLineNumbers="True" Padding="4,4,0,0"
+                             LineNumbersForeground="#8A93A6" HorizontalScrollBarVisibility="Auto" AutomationProperties.Name="Query editor" />
+            <GridSplitter x:Name="ResultSplitter" Grid.Row="1" Style="{StaticResource Splitter}" Visibility="Collapsed" />
+            <TabControl x:Name="ResultTabs" Grid.Row="2" Visibility="Collapsed">
+                <TabItem x:Name="ResultsTab" Header="Results">
+                    <ScrollViewer x:Name="ResultScroll" VerticalScrollBarVisibility="Auto" SizeChanged="OnResultAreaResized">
+                        <Grid x:Name="ResultHost" />
+                    </ScrollViewer>
+                </TabItem>
+                <TabItem x:Name="MessagesTab" Header="Messages">
+                    <ListBox x:Name="MessageList" BorderThickness="0" SelectionMode="Extended" FontFamily="{StaticResource CodeFont}" FontSize="12"
+                             ScrollViewer.HorizontalScrollBarVisibility="Auto" MouseDoubleClick="OnMessageDoubleClick" KeyDown="OnMessageKeyDown" AutomationProperties.Name="Messages">
+                        <ListBox.ItemContainerStyle>
+                            <Style TargetType="ListBoxItem">
+                                <Setter Property="Padding" Value="10,2" />
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding Kind}" Value="{x:Static core:MessageKind.Error}">
+                                        <Setter Property="Foreground" Value="{StaticResource DangerBrush}" />
+                                        <Setter Property="ToolTip" Value="Double-click to go to the line" />
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </ListBox.ItemContainerStyle>
+                        <ListBox.ItemTemplate>
+                            <DataTemplate><TextBlock Text="{Binding Text}" /></DataTemplate>
+                        </ListBox.ItemTemplate>
+                    </ListBox>
+                </TabItem>
+            </TabControl>
+        </Grid>
+    </DockPanel>
+</UserControl>
