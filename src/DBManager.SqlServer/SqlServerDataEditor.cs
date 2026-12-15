@@ -59,9 +59,15 @@ internal sealed class SqlServerDataEditor(SqlServerServer server) : ITableDataEd
             : c.Type == "timestamp" ? "Row version: the server sets this value."
             : c.Clr || c.Type == "sql_variant" ? $"{c.Type} values can't be edited here."
             : null)).ToList();
-        return new EditTable(columns, rows, keyIds.Count > 0 ? null
-            : "This table has no primary key or unique index, so a row can't be identified safely. It is open read-only.");
+        // Without a key, a row is found by all of its original values, as SSMS does. A save that would
+        // touch more than one row (exact duplicates) is refused and rolled back.
+        return new EditTable(columns, rows, keyIds.Count > 0 || columns.Any(c => IsComparable(c.DataType)) ? null
+            : "This table has no key and none of its columns can be compared, so a row can't be found. It is open read-only.");
     }
+
+    // These types don't support comparison.
+    private static bool IsComparable(string type) =>
+        type is not ("text" or "ntext" or "image" or "xml" or "geography" or "geometry" or "hierarchyid" or "sql_variant");
 
     public object? Parse(EditColumn column, string text)
     {
@@ -188,14 +194,14 @@ internal sealed class SqlServerDataEditor(SqlServerServer server) : ITableDataEd
         return cmd;
     }
 
-    /// <summary>Matches the row by key and by its original values, so another user's change is detected.</summary>
+    /// <summary>Matches the row by key (if any) and by its original values, so another user's change is detected.</summary>
     private string Where(SqlCommand cmd, IReadOnlyList<EditColumn> columns, object?[] original)
     {
         var conditions = new List<string>();
         for (var i = 0; i < columns.Count; i++)
             if (columns[i].IsKey) conditions.Add($"{_d.Quote(columns[i].Name)} = {Add(cmd, columns[i], original[i])}");
-        if (conditions.Count == 0) throw new InvalidOperationException("A table without a key can't be edited.");
 
+        // A row version is unique within the database, so it identifies the row even without a key.
         var version = columns.ToList().FindIndex(c => c.DataType == "timestamp");
         if (version >= 0)
         {
@@ -205,8 +211,7 @@ internal sealed class SqlServerDataEditor(SqlServerServer server) : ITableDataEd
         for (var i = 0; i < columns.Count; i++)
         {
             var type = columns[i].DataType;
-            // These types don't support comparison.
-            if (type is "text" or "ntext" or "image" or "xml" or "geography" or "geometry" or "hierarchyid" or "sql_variant") continue;
+            if (!IsComparable(type)) continue;
             if (columns[i].IsKey && !IsText(type)) continue;
             var column = _d.Quote(columns[i].Name);
             if (original[i] == null) conditions.Add($"{column} IS NULL");
@@ -214,6 +219,7 @@ internal sealed class SqlServerDataEditor(SqlServerServer server) : ITableDataEd
             else if (IsText(type)) conditions.Add($"CONVERT(nvarchar(max), {column}) COLLATE Latin1_General_BIN2 = {Add(cmd, columns[i], original[i])}");
             else conditions.Add($"{column} = {Add(cmd, columns[i], original[i])}");
         }
+        if (conditions.Count == 0) throw new InvalidOperationException("This row can't be found: the table has no key and no comparable columns.");
         return string.Join(" AND ", conditions);
     }
 

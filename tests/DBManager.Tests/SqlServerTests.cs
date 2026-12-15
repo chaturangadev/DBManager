@@ -243,9 +243,26 @@ public abstract class SqlServerTests(string server) : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Edits_table_without_key()
+    {
+        await Run("INSERT dbo.NoKey (A) VALUES (1), (2), (2)");
+        var t = await _server.DataEditor.LoadAsync(Obj("NoKey"), 200, null, None);
+        Assert.Null(t.ReadOnlyReason);
+        int Row(int a) => t.Rows.ToList().FindIndex(r => (int?)r[0] == a);
+
+        await _server.DataEditor.SaveAsync(Obj("NoKey"), t.Columns, [Change(t, Row(1), "A", 3)], None);
+        Assert.Equal(1, await Scalar("SELECT COUNT(*) FROM dbo.NoKey WHERE A = 3"));
+
+        // Exact duplicates can't be told apart, so the save is refused rather than changing both.
+        var ex = await Assert.ThrowsAsync<RowSaveException>(() =>
+            _server.DataEditor.SaveAsync(Obj("NoKey"), t.Columns, [Change(t, Row(2), "A", 4)], None));
+        Assert.Contains("2 rows", ex.Message);
+        Assert.Equal(2, await Scalar("SELECT COUNT(*) FROM dbo.NoKey WHERE A = 2"));
+    }
+
+    [Fact]
     public async Task Edit_guards()
     {
-        Assert.NotNull((await _server.DataEditor.LoadAsync(Obj("NoKey"), 200, null, None)).ReadOnlyReason);
         await Assert.ThrowsAsync<FormatException>(() => _server.DataEditor.LoadAsync(Obj("Product"), 200, "1=1); DROP TABLE dbo.NoKey --", None));
         var date = new EditColumn("d", "date", typeof(DateTime), true, false, null);
         Assert.Throws<FormatException>(() => _server.DataEditor.Parse(date, "03/04/2025"));
