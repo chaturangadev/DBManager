@@ -25,6 +25,7 @@ public interface IDbServer
     IServerAdmin Admin { get; }
     IReportService Reports { get; }
     ISearchService Search { get; }
+    IImportService Import { get; }
 
     Task<ServerInfo> TestAsync(CancellationToken ct);
 
@@ -183,4 +184,14 @@ public interface ISearchService
 
     /// <summary>Reads every table. Text matches any part of a value; numbers, dates and unique identifiers match whole. Returns the tables it couldn't read, with the reason.</summary>
     Task<IReadOnlyList<string>> FindValuesAsync(string database, string text, IProgress<ValueSearchProgress> progress, CancellationToken ct);
+}
+
+public interface IImportService
+{
+    /// <summary>The type to offer for a column of the file in a new table.</summary>
+    string SuggestType(ImportProfile column, DateOrder dates);
+    Task<IReadOnlyList<ImportColumn>> GetColumnsAsync(DbObjectRef table, CancellationToken ct);
+
+    /// <summary>Checks every value first, then writes all rows in one transaction, or none. Returns the number of rows.</summary>
+    Task<long> ImportAsync(ImportRequest request, IProgress<ImportProgress> progress, CancellationToken ct);
 }

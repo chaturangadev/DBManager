@@ -375,6 +375,7 @@ public partial class MainWindow : Window
                 break;
             case NodeKind.Folder when node.Key == "tables":
                 if (connection.Can(DbCapabilities.TableDesigner)) Add("New table...", () => AddTab(new DesignerDocument(connection, node.Database, null)), writable);
+                if (connection.Can(DbCapabilities.Import)) Add("Import data...", () => Import(connection, node.Database), writable);
                 break;
             case NodeKind.Folder when node.Key is "logins" or "users":
                 if (connection.Can(DbCapabilities.Users)) Add("New user...", () => NewUser(connection, node.Database), writable);
@@ -407,6 +408,7 @@ public partial class MainWindow : Window
                     Add("Back up...", () => new BackupWindow(connection, node.Database) { Owner = this }.ShowDialog(), writable && !node.IsUnavailable);
                     Add("Restore...", () => Restore(connection, node.Database), writable);
                 }
+                if (connection.Can(DbCapabilities.Import)) Add("Import data...", () => Import(connection, node.Database), writable && !node.IsUnavailable);
                 Line();
                 Add("Rename...", () => RenameDatabase(connection, node.Database), writable && !node.IsUnavailable);
                 Add("Delete...", () => DeleteDatabase(connection, node.Database), writable);
@@ -420,6 +422,7 @@ public partial class MainWindow : Window
                 Add("Select top 1000 rows", () => SelectTop(connection, obj!));
                 if (connection.Can(DbCapabilities.DataEditing)) Add("Edit rows", () => AddTab(new DataDocument(connection, obj!)), writable);
                 if (connection.Can(DbCapabilities.TableDesigner)) Add("Design", () => AddTab(new DesignerDocument(connection, node.Database, obj)), writable);
+                if (connection.Can(DbCapabilities.Import)) Add("Import data...", () => Import(connection, node.Database, obj), writable);
                 Line();
                 AddScriptMenu(menu, connection, obj!, ScriptAction.Create, ScriptAction.Drop, ScriptAction.Select, ScriptAction.Insert, ScriptAction.Update, ScriptAction.Delete);
                 AddObjectItems();
@@ -516,6 +519,21 @@ public partial class MainWindow : Window
     {
         dialog.Owner = this;
         if (dialog.ShowDialog() == true) RefreshUsers(connection, database);
+    }
+
+    private void Import(ServerConnection connection, string database, DbObjectRef? table = null)
+    {
+        var dialog = new ImportWindow(connection, database, table) { Owner = this };
+        dialog.ShowDialog();
+        if (!dialog.HasImported) return;
+        connection.ForgetSchemas();
+        foreach (var root in _roots.Where(r => r.Connection == connection)) Reload(root);
+
+        void Reload(ExplorerItem item)
+        {
+            if (item.Node?.Key == "tables" && item.Database == database) Ui.Run(item.LoadAsync);
+            else foreach (var child in item.Children) Reload(child);
+        }
     }
 
     private void NewDatabase(ServerConnection connection)
