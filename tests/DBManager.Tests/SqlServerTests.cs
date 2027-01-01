@@ -1,3 +1,4 @@
+using System.IO;
 using DBManager.Core;
 using DBManager.SqlServer;
 
@@ -599,6 +600,100 @@ public abstract class SqlServerTests(string server) : IAsyncLifetime
         var slow = await _server.Reports.GetSlowQueriesAsync(None);
         Assert.NotEmpty(slow);
         Assert.All(slow, q => Assert.True(q.Runs > 0 && q.Sql.Length > 0));
+    }
+
+    private sealed class NoProgress : IProgress<ImportProgress>
+    {
+        public Action? Writing;
+        public void Report(ImportProgress value) { if (!value.IsChecking) Writing?.Invoke(); }
+    }
+
+    private async Task<long> Import(string csv, string table, string[] columns, TableModel? create = null, DateOrder dates = DateOrder.YearFirst, Action<CancellationTokenSource>? whileWriting = null)
+    {
+        var path = Path.Combine(Path.GetTempPath(), "DBManagerTest_" + Guid.NewGuid().ToString("N") + ".csv");
+        try
+        {
+            await File.WriteAllTextAsync(path, csv);
+            using var cts = new CancellationTokenSource();
+            var mappings = columns.Select((c, i) => new ImportMapping(i, c)).Where(m => m.Column.Length > 0).ToList();
+            return await _server.Import.ImportAsync(new ImportRequest(Obj(table), new CsvSource(path, true), mappings, dates) { NewTable = create },
+                new NoProgress { Writing = () => whileWriting?.Invoke(cts) }, cts.Token);
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
+    public async Task Imports_into_a_table()
+    {
+        var columns = await _server.Import.GetColumnsAsync(Obj("Product"), None);
+        Assert.Equal(["ProductId", "Total"], columns.Where(c => c.ReadOnlyReason != null).Select(c => c.Name));
+        Assert.True(columns.Single(c => c.Name == "Price").HasDefault);
+        Assert.Equal("varchar", columns.Single(c => c.Name == "Tel").DataType);
+
+        // A blank price takes the default. The trigger on the table must not get in the way.
+        Assert.Equal(2, await Import("cat,skip,name,price,qty,made,code,photo\n10,x,සපත්තු,\"1,250.50\",,31/12/2025 10:30,ab,0x0102\n15,x,தமிழ்,,3,01/02/2025,,\n", "Product",
+            ["CategoryId", "", "Name", "Price", "Qty", "Created", "Code", "Photo"], dates: DateOrder.DayFirst));
+        var rows = (await Run("SELECT Name, Price, Qty, Created, RTRIM(Code), Photo FROM dbo.Product WHERE ProductId > 3 ORDER BY ProductId")).Results[0].Rows;
+        Assert.Equal(["සපත්තු", 1250.50m, null, new DateTime(2025, 12, 31, 10, 30, 0), "ab", new byte[] { 1, 2 }], rows[0]);
+        Assert.Equal(["தமிழ்", 0m, 3, new DateTime(2025, 2, 1), null, null], rows[1]);
+    }
+
+    [Fact]
+    public async Task Import_checks_values_and_writes_all_or_nothing()
+    {
+        async Task Refuses(string expected, string csv, string table, params string[] columns)
+        {
+            var ex = await Assert.ThrowsAnyAsync<Exception>(() => Import(csv, table, columns));
+            Assert.Contains(expected, ex.Message);
+        }
+        await Run("CREATE TABLE dbo.Strict (Id int NOT NULL PRIMARY KEY, D date, N decimal(5,2), V varchar(5), T nvarchar(3) NOT NULL, M datetime, S smallint, H decimal(38,10))");
+        string[] all = ["Id", "D", "N", "V", "T", "M", "S", "H"];
+        const string head = "a,b,c,d,e,f,g,h\n1,,,,x,,,\n";
+        await Refuses("Line 3, Id: this can't be blank.", head + ",,,,x,,,\n", "Strict", all);
+        await Refuses("Line 3, D: \"03/04/2025\" could be read two ways", head + "2,03/04/2025,,,x,,,\n", "Strict", all);
+        await Refuses("only holds dates", head + "2,2025-01-01 10:00,,,x,,,\n", "Strict", all);
+        await Refuses("1000 is too large for decimal(5,2)", head + "2,,1000,,x,,,\n", "Strict", all);
+        await Refuses("Use a point for decimals", head + "2,,\"12,50\",,x,,,\n", "Strict", all);
+        await Refuses("is too long. It needs 6 characters and there is room for 5", head + "2,,,abcdef,x,,,\n", "Strict", all);
+        await Refuses("Change the column to nvarchar", head + "2,,,සිං,x,,,\n", "Strict", all);
+        await Refuses("outside the dates a datetime", head + "2,,,,x,1700-01-01,,\n", "Strict", all);
+        await Refuses("isn't a valid smallint", head + "2,,,,x,,70000,\n", "Strict", all);
+        await Refuses("T needs a value in every row", "a\n1\n", "Strict", "Id");
+        await Refuses("the server numbers it", "a,b\n1,x\n", "Category", "CategoryId", "Name");
+        await Refuses("PRIMARY KEY", head + "1,,,,y,,,\n", "Strict", all);
+        await Refuses("CK_Price", "a,b,c\n10,ok,5\n10,bad,-5\n", "Product", "CategoryId", "Name", "Price");
+        await Refuses("There may be more.", "a,b\n" + string.Concat(Enumerable.Repeat("x,y\n", 50)), "Strict", "Id", "T");
+        Assert.Equal(0, await Scalar("SELECT COUNT(*) FROM dbo.Strict"));
+        Assert.Equal(3, await Scalar("SELECT COUNT(*) FROM dbo.Product"));
+
+        Assert.Equal(1, await Import("a,b,c,d,e,f,g,h\n1,2025-01-01,999.994,abcde,සිං,2025-01-01 10:20:30,-5,1234567890123456789012345678.1234567891\n", "Strict", all));
+        Assert.Equal("999.99 1234567890123456789012345678.1234567891", await Scalar("SELECT CONCAT(N, ' ', H) FROM dbo.Strict"));
+
+        // Stopping after the first rows were sent leaves nothing behind.
+        var many = "a,b\n" + string.Concat(Enumerable.Range(10, 12_000).Select(i => $"{i},x\n"));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Import(many, "Strict", ["Id", "T"], whileWriting: c => c.Cancel()));
+        Assert.Equal(1, await Scalar("SELECT COUNT(*) FROM dbo.Strict"));
+        Assert.Equal(12_000, await Import(many, "Strict", ["Id", "T"]));
+        Assert.Equal(12_001, await Scalar("SELECT COUNT(*) FROM dbo.Strict"));
+    }
+
+    [Fact]
+    public async Task Imports_into_a_new_table()
+    {
+        TableModel Model() => new()
+        {
+            Schema = "dbo", Name = "New ]'1",
+            Columns = [new ColumnModel { Name = "Id", DataType = "int", IsNullable = false, IsIdentity = true }, new ColumnModel { Name = "නම ]", DataType = "nvarchar(50)" }, new ColumnModel { Name = "When", DataType = "datetime2" }],
+            Indexes = [new IndexModel { Name = "PK_New ]'1", Kind = IndexKind.PrimaryKey, IsUnique = true, IsClustered = true, Columns = [new IndexColumn("Id")] }],
+        };
+        const string exists = "SELECT COUNT(*) FROM sys.tables WHERE name = 'New ]''1'";
+        await Assert.ThrowsAsync<ImportDataException>(() => Import("a,b\nx,nope\n", "New ]'1", ["නම ]", "When"], Model()));
+        Assert.Equal(0, await Scalar(exists));
+        Assert.Equal(3, await Import("a,b\nසිංහල,2025-01-02 03:04:05.1234567\n,\"\"\ny,\n", "New ]'1", ["නම ]", "When"], Model()));
+        Assert.Equal(1, await Scalar(exists));
+        Assert.Equal("1 සිංහල 2025-01-02 03:04:05.1234567", await Scalar("SELECT TOP 1 CONCAT(Id, N' ', [නම ]]], N' ', [When]) FROM dbo.[New ]]'1] ORDER BY Id"));
+        await Assert.ThrowsAnyAsync<Exception>(() => Import("a\nx\n", "New ]'1", ["නම ]"], Model())); // already there
+        Assert.Equal(3, await Scalar("SELECT COUNT(*) FROM dbo.[New ]]'1]"));
     }
 
     [Fact]

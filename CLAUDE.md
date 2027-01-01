@@ -15,21 +15,21 @@ dotnet test                                                    # also needs loca
 
 - Warnings are errors, and nullable is on (`Directory.Build.props`).
 - Package versions live only in `Directory.Packages.props`. Each runtime package makes the exe bigger, so avoid adding any: the xlsx
-  writer is hand-written for this reason.
+  writer and reader are hand-written for this reason.
 - `publish.ps1` fails if the output is more than a single file.
 
 ## Layout
 
 | Path | Role |
 |---|---|
-| `src/DBManager.Core` | Contracts, models, lexer, completion, export, settings. No database driver, no UI |
+| `src/DBManager.Core` | Contracts, models, lexer, completion, import files, export, settings. No database driver, no UI |
 | `src/DBManager.SqlServer` | All T-SQL and SqlClient code |
 | `src/DBManager.Desktop` | WPF app, plain code-behind (no MVVM framework or DI) |
 | `tests/DBManager.Tests` | xUnit: unit tests, XAML loading tests, SQL Server integration tests |
 
 Start with `Core/Contracts.cs` and `Core/Models.cs`; they describe the whole system.
 
-- `IDbProvider` creates an `IDbServer`, which exposes `Explorer`, `Scripter`, `Designer`, `DataEditor`, `Backup`, `Admin`, `Reports`, `Search` and query sessions.
+- `IDbProvider` creates an `IDbServer`, which exposes `Explorer`, `Scripter`, `Designer`, `DataEditor`, `Backup`, `Admin`, `Reports`, `Search`, `Import` and query sessions.
 - `Desktop/Services/AppServices.cs` is the only place in the app that names an engine. Hide unsupported features with
   `connection.Can(DbCapabilities.X)`.
 - `ServerConnection` is one connected server, shared by the tree and its tabs. It caches completion names, so call `ForgetSchemas()` after
@@ -64,6 +64,8 @@ Start with `Core/Contracts.cs` and `Core/Models.cs`; they describe the whole sys
 - Row edits save in one transaction. Updates and deletes match on key plus original values (or rowversion), and must affect exactly one
   row, otherwise everything rolls back.
 - Designer scripts run under `XACT_ABORT` in one transaction. `Blockers` stop a change; `Warnings` only inform.
+- Imports check every value before writing, then bulk copy in one transaction. `IImportSource.ReadRows` runs several times and must stream, so never
+  load a whole file. A value that would be changed silently (lost leading zeros, unclear dates, letters varchar can't hold) must be refused or kept as text.
 - Anything a table script or the designer can't reproduce must be added to `TableModel.Unsupported` in `TableReader`.
 - Restoring over, or deleting, a database requires typing its name. Restore must always end in MULTI_USER, including after failure or cancel.
 - The read-only flag guards against accidents and isn't a security boundary. New actions that write need `writable` in the menu or
@@ -96,4 +98,5 @@ Start with `Core/Contracts.cs` and `Core/Models.cs`; they describe the whole sys
 - The designer keeps CHECK constraints but doesn't show or edit them, so dropping a column used by one fails and rolls back.
 - Changing an index in the designer rebuilds it without fill factor, compression or similar options, and a disabled index comes back enabled.
 - Execution plans are only offered as `.sqlplan` files to save.
+- Import can't write identity columns or update existing rows, and doesn't read `.xls`.
 - `AppSettings` has no settings screen; `MaxRows` is edited in `settings.json`.

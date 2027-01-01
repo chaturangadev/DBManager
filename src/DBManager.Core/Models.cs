@@ -49,6 +49,7 @@ public enum DbCapabilities
     Reports = 128,
     RenameObjects = 256,
     Search = 512,
+    Import = 1024,
 }
 
 public enum NodeKind
@@ -252,3 +253,25 @@ public sealed record SearchHit(SearchPlace Place, DbObjectRef Object, string Typ
 
 /// <summary>Table is the one being read. Found holds only what is new since the last report.</summary>
 public sealed record ValueSearchProgress(int TablesDone, int TableCount, string Table, IReadOnlyList<SearchHit> Found);
+
+// ---------- Import ----------
+
+/// <summary>HasDefault columns take their default when a cell is blank.</summary>
+public sealed record ImportColumn(string Name, string DataType, bool IsNullable, bool HasDefault, string? ReadOnlyReason);
+
+/// <summary>Index is the column's position in the file.</summary>
+public sealed record ImportMapping(int Index, string Column);
+
+public sealed record ImportRequest(DbObjectRef Table, IImportSource Source, IReadOnlyList<ImportMapping> Mappings, DateOrder Dates)
+{
+    /// <summary>Set to create the table first. It is removed again if the import fails.</summary>
+    public TableModel? NewTable { get; init; }
+}
+
+public sealed record ImportProgress(bool IsChecking, long Rows);
+
+/// <summary>Values in the file that don't fit the table. Nothing was written.</summary>
+public sealed class ImportDataException(IReadOnlyList<string> problems) : Exception(string.Join(Environment.NewLine, problems))
+{
+    public IReadOnlyList<string> Problems { get; } = problems;
+}

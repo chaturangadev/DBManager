@@ -35,6 +35,8 @@ Building needs the .NET 10 SDK.
 - **Table designer:** shows the script before running it, and undoes everything if any step fails.
 - **Script objects** as CREATE, ALTER, DROP, SELECT, INSERT, UPDATE, DELETE or EXEC.
 - **Export** results to Excel, CSV, JSON or INSERT statements.
+- **Import** a CSV or Excel (.xlsx) file into a table, or into a new one with suggested column types: right-click a database, Tables or a table.
+  Every value is checked first, and problems are listed by line and column. Either all rows are imported or none.
 - **Activity:** sessions, blocking, and ending a session.
 
 ## Shortcuts
@@ -59,6 +61,7 @@ Building needs the .NET 10 SDK.
 - **Backup paths are on the server**, not on your PC, because SQL Server itself writes the file.
 - **Read-only connections** protect against accidents, not attackers. For real protection, use a login with limited rights.
 - **Results stop at 100,000 rows** each, and the app says when that happens. Change `MaxRows` in `settings.json`.
+- **Blank cells in an import** become the column's default, or NULL. In a text column that allows neither, they become empty text.
 - **Open tabs** are kept in `tabs.json`, encrypted like passwords. If two copies of the app are open, only the first keeps its tabs; the second
   asks about unsaved work when it closes.
 - **Query history** is stored as plain text. Scripts that mention a password are never stored.
@@ -69,7 +72,7 @@ Building needs the .NET 10 SDK.
 
 | Project | Holds |
 |---|---|
-| `src/DBManager.Core` | Engine-independent contracts, export, completion, settings |
+| `src/DBManager.Core` | Engine-independent contracts, import file readers, export, completion, settings |
 | `src/DBManager.SqlServer` | Everything specific to SQL Server |
 | `src/DBManager.Desktop` | The WPF app |
 | `tests/DBManager.Tests` | Unit tests, and integration tests against `localhost` and `localhost\SQL2025` |

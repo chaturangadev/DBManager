@@ -33,6 +33,7 @@ public class WindowTests
             Try("Main", () => _ = new MainWindow());
             Try("Backup", () => _ = new BackupWindow(connection, "db"));
             Try("Restore", () => _ = new RestoreWindow(connection, "db"));
+            Try("Import", () => _ = new ImportWindow(connection, "db", table));
             Try("New user", () => _ = new NewUserWindow(connection, ""));
             Try("Roles", () => _ = new RolesWindow(connection, "db", "me"));
             Try("Server roles", () => _ = new RolesWindow(connection, "", "me"));

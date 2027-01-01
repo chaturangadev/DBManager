@@ -10,7 +10,7 @@ public sealed class SqlServerProvider : IDbProvider
     public string DisplayName => "Microsoft SQL Server";
     public DbCapabilities Capabilities => DbCapabilities.MultipleDatabases | DbCapabilities.BackupRestore | DbCapabilities.TableDesigner
         | DbCapabilities.DataEditing | DbCapabilities.QueryPlans | DbCapabilities.Sessions | DbCapabilities.Users
-        | DbCapabilities.Reports | DbCapabilities.RenameObjects | DbCapabilities.Search;
+        | DbCapabilities.Reports | DbCapabilities.RenameObjects | DbCapabilities.Search | DbCapabilities.Import;
     public ISqlDialect Dialect { get; } = new TsqlDialect();
 
     public IDbServer CreateServer(ConnectionProfile profile) => new SqlServerServer(this, profile);
@@ -30,6 +30,7 @@ public sealed class SqlServerServer : IDbServer
         Admin = new SqlServerAdmin(this);
         Reports = new SqlServerReports(this);
         Search = new SqlServerSearch(this);
+        Import = new SqlServerImport(this);
     }
 
     public ConnectionProfile Profile { get; }
@@ -42,6 +43,7 @@ public sealed class SqlServerServer : IDbServer
     public IServerAdmin Admin { get; }
     public IReportService Reports { get; }
     public ISearchService Search { get; }
+    public IImportService Import { get; }
 
     /// <summary>The profile's database, or the login's default when none was given.</summary>
     internal string ConnectionString(string? database = null)
