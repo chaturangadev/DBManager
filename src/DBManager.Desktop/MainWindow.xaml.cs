@@ -17,7 +17,7 @@ public partial class MainWindow : Window
 {
     private readonly ObservableCollection<ExplorerItem> _roots = [];
     private int _queryNumber;
-    private bool _closeConfirmed;
+    private bool _closing, _closeConfirmed;
 
     public MainWindow()
     {
@@ -27,14 +27,15 @@ public partial class MainWindow : Window
         Bind(Key.O, OpenFile);
         Bind(Key.S, () => Ui.Run(async () => { if (Current is { } d) await d.SaveAsync(); }, "Couldn't save"));
         Bind(Key.W, () => { if (Tabs.SelectedItem is TabItem t) Ui.Run(() => CloseTabAsync(t)); });
+        Bind(Key.F, OpenSearch, ModifierKeys.Control | ModifierKeys.Shift);
         ShowEmptyState();
     }
 
-    private void Bind(Key key, Action action)
+    private void Bind(Key key, Action action, ModifierKeys modifiers = ModifierKeys.Control)
     {
         var command = new RoutedCommand();
         CommandBindings.Add(new CommandBinding(command, (_, _) => action()));
-        InputBindings.Add(new KeyBinding(command, key, ModifierKeys.Control));
+        InputBindings.Add(new KeyBinding(command, key, modifiers));
     }
 
     /// <summary>Runs once the window is visible, so the app appears immediately.</summary>
@@ -42,8 +43,12 @@ public partial class MainWindow : Window
     {
         Dispatcher.BeginInvoke(() =>
         {
-            Connect();
-            foreach (var file in files) OpenFile(file);
+            StartKeepingTabs();
+            Ui.Run(async () =>
+            {
+                await ConnectAsync();
+                foreach (var file in files) OpenFile(file);
+            });
         }, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
     }
 
@@ -74,12 +79,13 @@ public partial class MainWindow : Window
             header.ToolTip = $"{document.Title}\n{document.Connection.Profile.DisplayName}";
             System.Windows.Automation.AutomationProperties.SetName(tab, title.Text);
         }
-        document.StateChanged += (_, _) => Update();
+        document.StateChanged += (_, _) => { _tabsChanged = true; Update(); };
         Update();
         close.Click += (_, _) => Ui.Run(() => CloseTabAsync(tab));
         header.MouseDown += (_, e) => { if (e.ChangedButton == MouseButton.Middle) Ui.Run(() => CloseTabAsync(tab)); };
         Tabs.Items.Add(tab);
         Tabs.SelectedItem = tab;
+        _tabsChanged = true;
         ShowEmptyState();
     }
 
@@ -89,6 +95,7 @@ public partial class MainWindow : Window
         if (document.IsDirty) Tabs.SelectedItem = tab;
         if (!await document.CanCloseAsync()) return false;
         Tabs.Items.Remove(tab);
+        _tabsChanged = true;
         ShowEmptyState();
         await document.DisposeAsync();
         return true;
@@ -101,25 +108,33 @@ public partial class MainWindow : Window
         var connected = _roots.Count > 0;
         EmptyTitle.Text = connected ? "Nothing open" : "Connect to a server to begin";
         EmptyText.Text = connected ? "Open a query, or right-click anything in the Object Explorer to see what you can do with it."
+            : _waitingTabs.Count > 0
+                ? $"You have {_waitingTabs.Count} tab{(_waitingTabs.Count == 1 ? "" : "s")} from last time. Connect to {string.Join(" or ", _waitingTabs.Select(t => t.ServerDisplayName).Distinct())} to open {(_waitingTabs.Count == 1 ? "it" : "them")} again."
             : "Your saved connections are kept on this PC, with passwords encrypted for your Windows account.";
         EmptyButton.Content = connected ? "New query" : "Connect";
-        NewQueryButton.IsEnabled = OpenButton.IsEnabled = HistoryButton.IsEnabled = connected;
+        NewQueryButton.IsEnabled = OpenButton.IsEnabled = SearchButton.IsEnabled = HistoryButton.IsEnabled = connected;
         ActivityButton.IsEnabled = connected;
-        SaveButton.IsEnabled = Current is not (null or ActivityDocument);
+        SaveButton.IsEnabled = Current is not (null or ActivityDocument or SearchDocument);
     }
 
     private void OnTabChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (e.OriginalSource == Tabs) SaveButton.IsEnabled = Current is not (null or ActivityDocument);
+        if (e.OriginalSource != Tabs) return;
+        _tabsChanged = true;
+        SaveButton.IsEnabled = Current is not (null or ActivityDocument or SearchDocument);
     }
+
+    /// <summary>Follows the current tab first, then the selected node in the tree.</summary>
+    private (ServerConnection? Connection, string? Database) FindTarget() =>
+        (Current?.Connection ?? (Tree.SelectedItem as ExplorerItem)?.Connection ?? _roots.FirstOrDefault()?.Connection,
+            Current?.Database ?? (Tree.SelectedItem as ExplorerItem)?.Database);
 
     public QueryDocument? NewQuery(ServerConnection? connection = null, string? database = null, string text = "", string? title = null, bool run = false)
     {
-        // Follow the current tab first, then the selected node in the tree.
         if (connection == null)
         {
-            connection = Current?.Connection ?? (Tree.SelectedItem as ExplorerItem)?.Connection ?? _roots.FirstOrDefault()?.Connection;
-            database ??= Current?.Database ?? (Tree.SelectedItem as ExplorerItem)?.Database;
+            (connection, var current) = FindTarget();
+            database ??= current;
         }
         if (connection == null)
         {
@@ -165,13 +180,40 @@ public partial class MainWindow : Window
         if (_closeConfirmed || e.Cancel) return;
         // Checking for open transactions is asynchronous, so cancel now and close again once every tab agrees.
         e.Cancel = true;
+        if (_closing) return;
+        _closing = true;
         Ui.Run(async () =>
         {
-            foreach (var tab in AllTabs.ToList())
-                if (!await CloseTabAsync(tab)) return;
-            _closeConfirmed = true;
-            _ = Dispatcher.BeginInvoke(Close);
+            try { await CloseAllAsync(); }
+            finally { _closing = false; }
         });
+    }
+
+    private async Task CloseAllAsync()
+    {
+        // Query tabs reopen next time, so they only need saving by hand when that isn't possible.
+        var kept = _keepsTabs && await SaveTabsAsync();
+        foreach (var tab in AllTabs.ToList())
+        {
+            var document = (IDocument)tab.Content;
+            if (kept && document is QueryDocument query)
+            {
+                if (!await query.CanStopAsync()) return;
+                continue;
+            }
+            if (document.IsDirty) Tabs.SelectedItem = tab;
+            if (!await document.CanCloseAsync()) return;
+        }
+        if (kept && !await SaveTabsAsync())
+        {
+            Ui.ShowInfo("Your open tabs couldn't be kept for next time. Save them yourself, then close again.", "Couldn't keep the tabs");
+            _keepsTabs = false;
+            return;
+        }
+        _tabTimer?.Stop();
+        foreach (var tab in AllTabs.ToList()) await ((IDocument)tab.Content).DisposeAsync();
+        _closeConfirmed = true;
+        _ = Dispatcher.BeginInvoke(Close);
     }
 
     // ---------- Toolbar ----------
@@ -192,6 +234,28 @@ public partial class MainWindow : Window
         if (dialog.ShowDialog() == true && dialog.SelectedSql is { } sql) NewQuery(text: sql);
     }
 
+    private void OnSearch(object sender, RoutedEventArgs e) => OpenSearch();
+
+    private void OpenSearch()
+    {
+        if (FindTarget() is ({ } connection, var database) && connection.Can(DbCapabilities.Search)) OpenSearch(connection, database ?? "");
+    }
+
+    private void OpenSearch(ServerConnection connection, string database)
+    {
+        var document = new SearchDocument(connection, database);
+        document.OpenRequested += (hit, text) => OpenHit(connection, hit, text);
+        AddTab(document);
+    }
+
+    private void OpenHit(ServerConnection connection, SearchHit hit, string text)
+    {
+        var obj = hit.Object;
+        if (hit.Sql != null) NewQuery(connection, obj.Database, hit.Sql, obj.Name, run: true)?.MarkAsGenerated();
+        else if (obj.Kind is NodeKind.Table or NodeKind.View && hit.Place != SearchPlace.Code) SelectTop(connection, obj);
+        else Script(connection, obj, ScriptAction.Alter, hit.Place == SearchPlace.Code ? text : null);
+    }
+
     private void OnActivity(object sender, RoutedEventArgs e)
     {
         var connection = (Tree.SelectedItem as ExplorerItem)?.Connection ?? Current?.Connection ?? _roots.FirstOrDefault()?.Connection;
@@ -204,7 +268,9 @@ public partial class MainWindow : Window
         else AddTab(new ActivityDocument(connection));
     }
 
-    private void Connect()
+    private void Connect() => Ui.Run(ConnectAsync);
+
+    private async Task ConnectAsync()
     {
         var dialog = new ConnectWindow { Owner = this };
         if (dialog.ShowDialog() != true || dialog.Result is not { } connection) return;
@@ -217,6 +283,7 @@ public partial class MainWindow : Window
             root.IsExpanded = true;
             if (root.Children.FirstOrDefault(c => c.Node?.Key == "databases") is { } databases) databases.IsExpanded = true;
         });
+        await ReopenTabsAsync(connection);
     }
 
     // ---------- Object Explorer ----------
@@ -243,9 +310,9 @@ public partial class MainWindow : Window
 
     private void OnTreeDoubleClick(object sender, MouseButtonEventArgs e)
     {
-        if (Tree.SelectedItem is not ExplorerItem { Node: { Kind: not NodeKind.Folder, Object: { } obj } } item) return;
-        if (obj.Kind is NodeKind.Table or NodeKind.View) SelectTop(item, obj);
-        else if (obj.Kind is NodeKind.Procedure or NodeKind.Function or NodeKind.Trigger) Script(item, obj, ScriptAction.Alter);
+        if (Tree.SelectedItem is not ExplorerItem { Connection: var connection, Node: { Kind: not NodeKind.Folder, Object: { } obj } }) return;
+        if (obj.Kind is NodeKind.Table or NodeKind.View) SelectTop(connection, obj);
+        else if (obj.Kind is NodeKind.Procedure or NodeKind.Function or NodeKind.Trigger) Script(connection, obj, ScriptAction.Alter);
         else return;
         e.Handled = true;
     }
@@ -284,6 +351,11 @@ public partial class MainWindow : Window
         {
             Add("New query", () => NewQuery(connection, connection.Profile.Database));
             if (connection.Can(DbCapabilities.Sessions)) Add("Activity", () => ShowActivity(connection));
+            if (connection.Can(DbCapabilities.Reports))
+            {
+                Add("Slowest queries", () => ShowSlowQueries(connection));
+                Add("Disk use", () => new DiskUseWindow(connection, "") { Owner = this }.ShowDialog());
+            }
             Line();
             if (connection.Can(DbCapabilities.MultipleDatabases)) Add("New database...", () => NewDatabase(connection), writable);
             if (connection.Can(DbCapabilities.BackupRestore)) Add("Restore database...", () => Restore(connection, ""), writable);
@@ -304,8 +376,31 @@ public partial class MainWindow : Window
             case NodeKind.Folder when node.Key == "tables":
                 if (connection.Can(DbCapabilities.TableDesigner)) Add("New table...", () => AddTab(new DesignerDocument(connection, node.Database, null)), writable);
                 break;
+            case NodeKind.Folder when node.Key is "logins" or "users":
+                if (connection.Can(DbCapabilities.Users)) Add("New user...", () => NewUser(connection, node.Database), writable);
+                if (connection.Can(DbCapabilities.Users) && node.Key == "users")
+                    Add("Fix missing logins...", () => ChangeUsers(connection, node.Database, new MissingLoginsWindow(connection, node.Database)), writable);
+                break;
+            case NodeKind.Login or NodeKind.User:
+                if (connection.Can(DbCapabilities.Users))
+                {
+                    // dbo and sa already have every right, and SQL Server refuses to change or remove them.
+                    var changeable = writable && !node.IsBuiltIn;
+                    Add(node.Kind == NodeKind.Login ? "Server roles..." : "Roles...",
+                        () => ChangeUsers(connection, node.Database, new RolesWindow(connection, node.Database, node.Title)), changeable);
+                    if (node.Kind == NodeKind.User)
+                        Add("Permissions...", () => new PermissionsWindow(connection, node.Database, node.Title) { Owner = this }.ShowDialog(), changeable);
+                    Line();
+                    if (node.PasswordLogin is { } login) Add("Reset password...", () => ResetPassword(connection, login), writable);
+                    if (node.IsDisabled is { } disabled) Add(disabled ? "Enable" : "Disable...", () => SetLoginEnabled(connection, node.Title, disabled), writable);
+                    Add("Delete...", () => DeleteUser(connection, node), changeable);
+                    Line();
+                }
+                Add("Copy name", () => Clipboard.SetText(node.Title));
+                break;
             case NodeKind.Database:
                 Add("New query", () => NewQuery(connection, node.Database), !node.IsUnavailable);
+                if (connection.Can(DbCapabilities.Search)) Add("Search...", () => OpenSearch(connection, node.Database), !node.IsUnavailable);
                 Line();
                 if (connection.Can(DbCapabilities.BackupRestore))
                 {
@@ -317,33 +412,35 @@ public partial class MainWindow : Window
                 Add("Delete...", () => DeleteDatabase(connection, node.Database), writable);
                 Line();
                 Add("Copy name", () => Clipboard.SetText(node.Database));
+                if (connection.Can(DbCapabilities.Reports))
+                    Add("Disk use", () => new DiskUseWindow(connection, node.Database) { Owner = this }.ShowDialog(), !node.IsUnavailable);
                 Add("Properties", () => new PropertiesWindow(connection, node.Database) { Owner = this }.ShowDialog());
                 break;
             case NodeKind.Table:
-                Add("Select top 1000 rows", () => SelectTop(item, obj!));
+                Add("Select top 1000 rows", () => SelectTop(connection, obj!));
                 if (connection.Can(DbCapabilities.DataEditing)) Add("Edit rows", () => AddTab(new DataDocument(connection, obj!)), writable);
                 if (connection.Can(DbCapabilities.TableDesigner)) Add("Design", () => AddTab(new DesignerDocument(connection, node.Database, obj)), writable);
                 Line();
-                AddScriptMenu(menu, item, obj!, ScriptAction.Create, ScriptAction.Drop, ScriptAction.Select, ScriptAction.Insert, ScriptAction.Update, ScriptAction.Delete);
+                AddScriptMenu(menu, connection, obj!, ScriptAction.Create, ScriptAction.Drop, ScriptAction.Select, ScriptAction.Insert, ScriptAction.Update, ScriptAction.Delete);
                 AddObjectItems();
                 break;
             case NodeKind.View:
-                Add("Select top 1000 rows", () => SelectTop(item, obj!));
-                Add("Modify", () => Script(item, obj!, ScriptAction.Alter));
+                Add("Select top 1000 rows", () => SelectTop(connection, obj!));
+                Add("Modify", () => Script(connection, obj!, ScriptAction.Alter));
                 Line();
-                AddScriptMenu(menu, item, obj!, ScriptAction.Create, ScriptAction.Alter, ScriptAction.Drop, ScriptAction.Select);
+                AddScriptMenu(menu, connection, obj!, ScriptAction.Create, ScriptAction.Alter, ScriptAction.Drop, ScriptAction.Select);
                 AddObjectItems();
                 break;
             case NodeKind.Procedure or NodeKind.Function:
-                Add("Modify", () => Script(item, obj!, ScriptAction.Alter));
-                Add("Execute...", () => Script(item, obj!, ScriptAction.Execute));
+                Add("Modify", () => Script(connection, obj!, ScriptAction.Alter));
+                Add("Execute...", () => Script(connection, obj!, ScriptAction.Execute));
                 Line();
-                AddScriptMenu(menu, item, obj!, ScriptAction.Create, ScriptAction.Alter, ScriptAction.Drop, ScriptAction.Execute);
+                AddScriptMenu(menu, connection, obj!, ScriptAction.Create, ScriptAction.Alter, ScriptAction.Drop, ScriptAction.Execute);
                 AddObjectItems();
                 break;
             case NodeKind.Trigger:
-                Add("Modify", () => Script(item, obj!, ScriptAction.Alter));
-                AddScriptMenu(menu, item, obj!, ScriptAction.Create, ScriptAction.Alter, ScriptAction.Drop);
+                Add("Modify", () => Script(connection, obj!, ScriptAction.Alter));
+                AddScriptMenu(menu, connection, obj!, ScriptAction.Create, ScriptAction.Alter, ScriptAction.Drop);
                 AddObjectItems();
                 break;
             default:
@@ -357,6 +454,8 @@ public partial class MainWindow : Window
         {
             Add("Copy name", () => Clipboard.SetText(connection.Dialect.QualifiedName(obj!)));
             Line();
+            if (connection.Can(DbCapabilities.Reports)) Add("Dependencies", () => new DependenciesWindow(connection, obj!) { Owner = this }.ShowDialog());
+            if (connection.Can(DbCapabilities.RenameObjects)) Add("Rename...", () => RenameObject(item, obj!), writable);
             Add("Delete...", () => DeleteObject(item, obj!), writable);
         }
     }
@@ -368,20 +467,22 @@ public partial class MainWindow : Window
         menu.Items.Add(entry);
     }
 
-    private void AddScriptMenu(ContextMenu menu, ExplorerItem item, DbObjectRef obj, params ScriptAction[] actions)
+    private void AddScriptMenu(ContextMenu menu, ServerConnection connection, DbObjectRef obj, params ScriptAction[] actions)
     {
         var parent = new MenuItem { Header = "Script as" };
-        foreach (var action in actions) AddTo(parent, action.ToString().ToUpperInvariant(), () => Script(item, obj, action));
+        foreach (var action in actions) AddTo(parent, action.ToString().ToUpperInvariant(), () => Script(connection, obj, action));
         menu.Items.Add(parent);
     }
 
-    private void SelectTop(ExplorerItem item, DbObjectRef obj) =>
-        NewQuery(item.Connection, obj.Database, item.Connection.Dialect.SelectTop(obj, 1000), obj.Name, run: true)?.MarkAsGenerated();
+    private void SelectTop(ServerConnection connection, DbObjectRef obj) =>
+        NewQuery(connection, obj.Database, connection.Dialect.SelectTop(obj, 1000), obj.Name, run: true)?.MarkAsGenerated();
 
-    private void Script(ExplorerItem item, DbObjectRef obj, ScriptAction action) => Ui.Run(async () =>
+    private void Script(ServerConnection connection, DbObjectRef obj, ScriptAction action, string? find = null) => Ui.Run(async () =>
     {
-        var text = await item.Connection.Server.Scripter.ScriptAsync(obj, action, CancellationToken.None);
-        NewQuery(item.Connection, obj.Database, text, obj.Name)?.MarkAsGenerated();
+        var text = await connection.Server.Scripter.ScriptAsync(obj, action, CancellationToken.None);
+        var document = NewQuery(connection, obj.Database, text, obj.Name);
+        document?.MarkAsGenerated();
+        if (find != null) document?.Find(find);
     }, $"Couldn't script {obj.Name}");
 
     private void DeleteObject(ExplorerItem item, DbObjectRef obj)
@@ -398,6 +499,25 @@ public partial class MainWindow : Window
         }, $"Couldn't delete {name}");
     }
 
+    private void RenameObject(ExplorerItem item, DbObjectRef obj)
+    {
+        if (new RenameWindow(item.Connection, obj) { Owner = this }.ShowDialog() != true) return;
+        item.Connection.ForgetSchemas();
+        if (item.Parent != null) Ui.Run(item.Parent.LoadAsync);
+    }
+
+    private void ShowSlowQueries(ServerConnection connection)
+    {
+        var dialog = new SlowQueriesWindow(connection) { Owner = this };
+        if (dialog.ShowDialog() == true && dialog.Selected is { } query) NewQuery(connection, query.Database, query.Sql)?.MarkAsGenerated();
+    }
+
+    private void ChangeUsers(ServerConnection connection, string database, Window dialog)
+    {
+        dialog.Owner = this;
+        if (dialog.ShowDialog() == true) RefreshUsers(connection, database);
+    }
+
     private void NewDatabase(ServerConnection connection)
     {
         if (PromptWindow.Ask(this, "New database", "Database name", "Create") is not { } name) return;
@@ -406,6 +526,65 @@ public partial class MainWindow : Window
             await connection.Server.Admin.CreateDatabaseAsync(name, CancellationToken.None);
             RefreshDatabases(connection);
         }, $"Couldn't create {name}");
+    }
+
+    private void NewUser(ServerConnection connection, string database)
+    {
+        var dialog = new NewUserWindow(connection, database) { Owner = this };
+        if (dialog.ShowDialog() == true) RefreshUsers(connection, dialog.Database);
+    }
+
+    /// <summary>Reloads the logins, and the users of one database when it isn't empty.</summary>
+    private void RefreshUsers(ServerConnection connection, string database)
+    {
+        foreach (var root in _roots.Where(r => r.Connection == connection)) Reload(root);
+
+        void Reload(ExplorerItem item)
+        {
+            if (item.Node?.Key == "logins" || (item.Node?.Key == "users" && item.Database == database)) Ui.Run(item.LoadAsync);
+            else foreach (var child in item.Children) Reload(child);
+        }
+    }
+
+    private void DeleteUser(ServerConnection connection, ExplorerNode node)
+    {
+        var name = node.Title;
+        var isLogin = node.Kind == NodeKind.Login;
+        var message = isLogin
+            ? $"Delete login {name} from {connection.Profile.DisplayName}? Nobody can sign in with it any more, and this can't be undone.\n\nIts users stay in their databases. Delete those separately."
+            : $"Delete user {name} from {node.Database}? They lose access to this database, and this can't be undone.\n\nTheir login stays. To remove it too, delete it under Logins.";
+        if (!Ui.Confirm(message, isLogin ? "Delete login" : "Delete user")) return;
+        Ui.Run(async () =>
+        {
+            var admin = connection.Server.Admin;
+            await (isLogin ? admin.DropLoginAsync(name, CancellationToken.None) : admin.DropUserAsync(node.Database, name, CancellationToken.None));
+            RefreshUsers(connection, node.Database);
+        }, $"Couldn't delete {name}");
+    }
+
+    private void SetLoginEnabled(ServerConnection connection, string login, bool enable)
+    {
+        if (!enable && !Ui.Confirm($"Disable login {login} on {connection.Profile.DisplayName}? Nobody can sign in with it until you enable it again. Apps that use it will stop working.\n\n" +
+                                   "Anyone already signed in stays connected. To end their sessions, use Activity.", "Disable login")) return;
+        Ui.Run(async () =>
+        {
+            await connection.Server.Admin.SetLoginEnabledAsync(login, enable, CancellationToken.None);
+            RefreshUsers(connection, "");
+        }, $"Couldn't {(enable ? "enable" : "disable")} {login}");
+    }
+
+    private void ResetPassword(ServerConnection connection, string login)
+    {
+        var dialog = new PasswordWindow(connection, login) { Owner = this };
+        if (dialog.ShowDialog() != true) return;
+        var message = $"The password for {login} was changed.";
+        if (connection.Profile.Auth == AuthMode.Password && string.Equals(connection.Profile.UserName, login, StringComparison.OrdinalIgnoreCase))
+        {
+            // This connection signs in again for every action, so it needs the new password straight away.
+            connection.Profile.Password = dialog.NewPassword;
+            message += "\n\nYou're signed in with this login. Enter the new password the next time you connect.";
+        }
+        Ui.ShowInfo(message, "Reset password");
     }
 
     private void RenameDatabase(ServerConnection connection, string database)

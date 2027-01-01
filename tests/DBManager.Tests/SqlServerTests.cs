@@ -365,6 +365,291 @@ public abstract class SqlServerTests(string server) : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Creates_users_completely_or_not_at_all()
+    {
+        // Logins belong to the server, so these carry the test database's unique name and are dropped below.
+        var login = _db + "_o'b]r";
+        var second = _db + "_login";
+        const string password = "Pa'ss]w0rd-සිංහල";
+        async Task<object?> Logins() => await Scalar($"SELECT COUNT(*) FROM sys.server_principals WHERE name LIKE N'{_db}%'");
+        NewUserRequest New(string name, params string[] roles) => new(LoginSource.NewPassword, name) { Password = password, Database = _db, Roles = roles };
+        try
+        {
+            Assert.Contains(await _server.Admin.GetRolesAsync(_db, None), r => r.Name == "db_datareader" && r.Description.Length > 0);
+
+            await Assert.ThrowsAnyAsync<Exception>(() => _server.Admin.CreateUserAsync(New(login, "db_datareader", "no_such_role"), None));
+            Assert.Equal(0, await Logins());
+
+            await _server.Admin.CreateUserAsync(New(login, "db_datareader", "db_datawriter"), None);
+            Assert.Equal(1, await Scalar($"SELECT PWDCOMPARE({TsqlDialect.StringLiteral(password)}, password_hash) FROM sys.sql_logins WHERE name = {TsqlDialect.StringLiteral(login)}"));
+            var users = await _server.Explorer.GetChildrenAsync(new ExplorerNode(NodeKind.Folder, "Users") { Key = "users", Database = _db }, None);
+            Assert.Equal("db_datareader, db_datawriter", users.Single(u => u.Title == login).Detail);
+
+            // A login on its own first, then its user.
+            await _server.Admin.CreateUserAsync(new NewUserRequest(LoginSource.NewPassword, second) { Password = password }, None);
+            Assert.Contains(second, (await _server.Admin.GetLoginOptionsAsync(None)).Logins);
+            await _server.Admin.CreateUserAsync(new NewUserRequest(LoginSource.Existing, second) { Database = _db }, None);
+            Assert.Equal(2, await Scalar($"SELECT COUNT(*) FROM sys.database_principals WHERE name LIKE N'{_db}%'"));
+        }
+        finally
+        {
+            foreach (var name in new[] { login, second })
+                await Run($"IF SUSER_ID({TsqlDialect.StringLiteral(name)}) IS NOT NULL DROP LOGIN {Provider.Dialect.Quote(name)}");
+        }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Resets_passwords_and_deletes_users(bool policy)
+    {
+        var login = _db + "_o'b]r";
+        var literal = TsqlDialect.StringLiteral(login);
+        const string changed = "N3w'pass]-සිංහල";
+        async Task<ExplorerNode?> Find(string key, string database) => (await _server.Explorer.GetChildrenAsync(
+            new ExplorerNode(NodeKind.Folder, key) { Key = key, Database = database }, None)).SingleOrDefault(n => n.Title == login);
+        try
+        {
+            await _server.Admin.CreateUserAsync(new NewUserRequest(LoginSource.NewPassword, login)
+            {
+                Password = "0ld-Passw0rd", EnforcePasswordPolicy = policy, Database = _db,
+            }, None);
+            Assert.Equal(login, (await Find("logins", ""))!.PasswordLogin);
+            Assert.Equal(login, (await Find("users", _db))!.PasswordLogin);
+
+            await _server.Admin.SetPasswordAsync(login, changed, None);
+            Assert.Equal(1, await Scalar($"SELECT PWDCOMPARE({TsqlDialect.StringLiteral(changed)}, password_hash) FROM sys.sql_logins WHERE name = {literal}"));
+            Assert.Equal(policy, await Scalar($"SELECT is_policy_checked FROM sys.sql_logins WHERE name = {literal}"));
+
+            await _server.Admin.DropUserAsync(_db, login, None);
+            Assert.Null(await Find("users", _db));
+            Assert.NotNull(await Find("logins", ""));
+            await _server.Admin.DropLoginAsync(login, None);
+            Assert.Null(await Find("logins", ""));
+        }
+        finally
+        {
+            await Run($"IF SUSER_ID({literal}) IS NOT NULL DROP LOGIN {Provider.Dialect.Quote(login)}");
+        }
+    }
+
+    [Fact]
+    public async Task Changes_roles_and_permissions()
+    {
+        await Run("CREATE USER [o'b]]r] WITHOUT LOGIN; CREATE USER Other WITHOUT LOGIN; GRANT SELECT ON dbo.Product TO [o'b]]r] WITH GRANT OPTION; GRANT SELECT ON dbo.Category (Name) TO [o'b]]r]");
+        const string user = "o'b]r";
+        var admin = _server.Admin;
+        await admin.ChangeRolesAsync(_db, user, ["db_datareader", "db_ddladmin"], [], None);
+        await admin.ChangeRolesAsync(_db, user, ["db_datawriter"], ["db_ddladmin"], None);
+        Assert.Equal(["db_datareader", "db_datawriter"], await admin.GetUserRolesAsync(_db, user, None));
+        await Assert.ThrowsAnyAsync<Exception>(() => admin.ChangeRolesAsync(_db, user, ["db_owner", "no_such_role"], [], None));
+        Assert.Equal(2, (await admin.GetUserRolesAsync(_db, user, None)).Count);
+
+        var all = await admin.GetSecurablesAsync(_db, None);
+        SecurableRef Find(string name) => all.Single(s => s.Ref.Name == name).Ref;
+        async Task<Dictionary<(SecurableRef, string), PermissionState>> Now() => (await admin.GetPermissionsAsync(_db, user, None)).ToDictionary(p => (p.Target, p.Permission), p => p.State);
+        Assert.Equal(PermissionState.AllowAndPassOn, (await Now())[(Find("Product"), "SELECT")]);
+        Assert.DoesNotContain((Find("Category"), "SELECT"), await Now()); // only one column
+
+        await admin.SetPermissionsAsync(_db, user,
+        [
+            new(Find("Product"), "SELECT", PermissionState.Allow), new(Find(_db), "EXECUTE", PermissionState.Allow),
+            new(Find("dbo"), "DELETE", PermissionState.Deny), new(Find("vProduct"), "SELECT", PermissionState.Deny),
+        ], None);
+        var now = await Now();
+        Assert.Equal(PermissionState.Allow, now[(Find("Product"), "SELECT")]);
+        Assert.Equal(PermissionState.Allow, now[(Find(_db), "EXECUTE")]);
+        Assert.Equal(PermissionState.Deny, now[(Find("dbo"), "DELETE")]);
+
+        // The second change is impossible, so the first must not stay either.
+        await Assert.ThrowsAnyAsync<Exception>(() => admin.SetPermissionsAsync(_db, user,
+            [new(Find("vProduct"), "SELECT", PermissionState.Allow), new(Find("GetProduct"), "SELECT", PermissionState.Allow)], None));
+        Assert.Equal(PermissionState.Deny, (await Now())[(Find("vProduct"), "SELECT")]);
+        await Assert.ThrowsAsync<ArgumentException>(() => admin.SetPermissionsAsync(_db, user, [new(Find("dbo"), "SELECT; DROP", PermissionState.Allow)], None));
+
+        await admin.SetPermissionsAsync(_db, user, [new(Find("vProduct"), "SELECT", PermissionState.NotSet)], None);
+        Assert.DoesNotContain((Find("vProduct"), "SELECT"), await Now());
+
+        // Given by someone else: refused with a reason instead of appearing to work.
+        await Run("""
+            GRANT INSERT ON dbo.Category TO Other WITH GRANT OPTION
+            GRANT VIEW DEFINITION TO Other
+            EXECUTE AS USER = 'Other'
+            GRANT INSERT ON dbo.Category TO [o'b]]r]
+            REVERT
+            """);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => admin.SetPermissionsAsync(_db, user, [new(Find("Category"), "INSERT", PermissionState.NotSet)], None));
+    }
+
+    [Fact]
+    public async Task Changes_server_roles_and_disables_logins()
+    {
+        var login = _db + "_o'b]r";
+        const string password = "Pa55-word-x";
+        var admin = _server.Admin;
+        async Task<ExplorerNode> Node(string name) =>
+            (await _server.Explorer.GetChildrenAsync(new ExplorerNode(NodeKind.Folder, "Logins") { Key = "logins" }, None)).Single(n => n.Title == name);
+        try
+        {
+            await admin.CreateUserAsync(new NewUserRequest(LoginSource.NewPassword, login) { Password = password }, None);
+            var own = Provider.CreateServer(new ConnectionProfile { Server = server, TrustServerCertificate = true, Auth = AuthMode.Password, UserName = login, Password = password });
+
+            var roles = await admin.GetServerRolesAsync(None);
+            Assert.Contains(roles, r => r.Name == "sysadmin" && r.Description.Length > 0);
+            Assert.DoesNotContain(roles, r => r.Name == "public");
+            await admin.ChangeServerRolesAsync(login, ["dbcreator", "processadmin"], [], None);
+            await admin.ChangeServerRolesAsync(login, ["bulkadmin"], ["processadmin"], None);
+            Assert.Equal(["bulkadmin", "dbcreator"], await admin.GetLoginRolesAsync(login, None));
+            Assert.Equal("sql login, bulkadmin, dbcreator", (await Node(login)).Detail);
+            await Assert.ThrowsAnyAsync<Exception>(() => admin.ChangeServerRolesAsync(login, ["setupadmin", "no_such_role"], ["dbcreator"], None));
+            Assert.Equal(["bulkadmin", "dbcreator"], await admin.GetLoginRolesAsync(login, None));
+
+            // An administrator can't lock themselves out, but can change their other roles, and someone else can remove them.
+            await admin.ChangeServerRolesAsync(login, ["sysadmin"], [], None);
+            await Assert.ThrowsAsync<InvalidOperationException>(() => own.Admin.SetLoginEnabledAsync(login, false, None));
+            await Assert.ThrowsAsync<InvalidOperationException>(() => own.Admin.ChangeServerRolesAsync(login, [], ["sysadmin"], None));
+            await own.Admin.ChangeServerRolesAsync(login, [], ["bulkadmin"], None);
+            Assert.Equal(["dbcreator", "sysadmin"], await admin.GetLoginRolesAsync(login, None));
+            await admin.ChangeServerRolesAsync(login, [], ["sysadmin"], None);
+
+            await own.TestAsync(None);
+            await admin.SetLoginEnabledAsync(login, false, None);
+            Assert.True((await Node(login)).IsDisabled);
+            await Assert.ThrowsAnyAsync<Exception>(() => own.TestAsync(None));
+            await admin.SetLoginEnabledAsync(login, true, None);
+            Assert.False((await Node(login)).IsDisabled);
+            await own.TestAsync(None);
+
+            var sa = (string)(await Scalar("SELECT SUSER_SNAME(0x01)"))!;
+            Assert.True((await Node(sa)).IsBuiltIn);
+            Assert.False((await Node(login)).IsBuiltIn);
+            var users = await _server.Explorer.GetChildrenAsync(new ExplorerNode(NodeKind.Folder, "Users") { Key = "users", Database = _db }, None);
+            Assert.True(users.Single(u => u.Title == "dbo").IsBuiltIn);
+        }
+        finally
+        {
+            await Run($"IF SUSER_ID({TsqlDialect.StringLiteral(login)}) IS NOT NULL DROP LOGIN {Provider.Dialect.Quote(login)}");
+        }
+    }
+
+    [Fact]
+    public async Task Fixes_missing_logins()
+    {
+        var login = _db + "_login";
+        try
+        {
+            NewUserRequest Request(string database) => new(LoginSource.NewPassword, login) { Password = "Pa55-word-x", Database = database };
+            await _server.Admin.CreateUserAsync(Request(_db), None);
+            await Run("CREATE USER NoLogin WITHOUT LOGIN");
+            Assert.Empty((await _server.Admin.GetMissingLoginsAsync(_db, None)).Users);
+
+            // A login made again under the same name has a new identity, just like one on another server.
+            await _server.Admin.DropLoginAsync(login, None);
+            await _server.Admin.CreateUserAsync(Request(""), None);
+            var missing = await _server.Admin.GetMissingLoginsAsync(_db, None);
+            Assert.Equal([login], missing.Users);
+            Assert.Contains(login, missing.Logins);
+            await _server.Admin.AssignLoginsAsync(_db, [(login, login)], None);
+            missing = await _server.Admin.GetMissingLoginsAsync(_db, None);
+            Assert.Empty(missing.Users);
+            Assert.DoesNotContain(login, missing.Logins);
+        }
+        finally
+        {
+            await Run($"IF SUSER_ID(N'{login}') IS NOT NULL DROP LOGIN [{login}]");
+        }
+    }
+
+    [Fact]
+    public async Task Renames_and_finds_dependencies()
+    {
+        await Run("CREATE PROCEDURE dbo.Caller AS EXEC GetProduct 1, 0");
+        var found = await _server.Reports.GetDependenciesAsync(Obj("Product"), None);
+        Assert.Contains(found, d => d is { UsesThis: true, Name: "dbo.vProduct", Type: "view", ByName: true });
+        Assert.Contains(found, d => d is { UsesThis: true, Name: "dbo.GetProduct", Type: "procedure" });
+        Assert.Contains(found, d => d is { UsesThis: false, Name: "dbo.Category", ByName: false });
+        Assert.DoesNotContain(found, d => d.Name == "dbo.Product");
+        Assert.Contains(await _server.Reports.GetDependenciesAsync(Obj("Category"), None), d => d is { UsesThis: true, Name: "dbo.Product", ByName: false });
+        Assert.Contains(await _server.Reports.GetDependenciesAsync(Obj("GetProduct", NodeKind.Procedure), None), d => d is { UsesThis: true, Name: "dbo.Caller" });
+        Assert.Contains(await _server.Reports.GetDependenciesAsync(Obj("Caller", NodeKind.Procedure), None), d => d is { UsesThis: false } && d.Name.EndsWith("GetProduct"));
+
+        await _server.Admin.RenameObjectAsync(Obj("NoKey"), "භාණ්ඩ ]x'", None);
+        Assert.Equal(0, await Scalar("SELECT COUNT(*) FROM dbo.[භාණ්ඩ ]]x']"));
+        await _server.Admin.RenameObjectAsync(Obj("trProduct", NodeKind.Trigger), "trRenamed", None);
+        await _server.Admin.RenameObjectAsync(Obj("vProduct", NodeKind.View), "vRenamed", None);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => _server.Admin.RenameObjectAsync(Obj("Product"), "dbo.Item", None));
+        await Assert.ThrowsAnyAsync<Exception>(() => _server.Admin.RenameObjectAsync(Obj("Product"), "Category", None));
+    }
+
+    [Fact]
+    public async Task Reports_space_and_slow_queries()
+    {
+        await Run("CREATE TABLE dbo.Big (Id int PRIMARY KEY, Filler char(4000) NOT NULL); INSERT dbo.Big SELECT TOP (500) ROW_NUMBER() OVER (ORDER BY (SELECT 1)), 'x' FROM sys.all_columns; CREATE INDEX IX_Big ON dbo.Big (Id) INCLUDE (Filler) WHERE Id < 100");
+        var tables = await _server.Reports.GetTableSizesAsync(_db, None);
+        Assert.Equal("Big", tables[0].Name);
+        Assert.Equal(500, tables[0].Rows);
+        Assert.InRange(tables[0].DataBytes, 2_000_000, 4_000_000);
+        Assert.InRange(tables[0].IndexBytes, 400_000, 1_000_000);
+        Assert.Equal(3, tables.Single(t => t.Name == "Product").Rows);
+        var space = await _server.Reports.GetSpaceAsync(_db, None);
+        Assert.InRange(space.DataUsedBytes, 1, space.DataBytes);
+        Assert.InRange(space.LogUsedBytes, 1, space.LogBytes);
+        Assert.Equal(space.DataBytes, (await _server.Reports.GetDatabaseSizesAsync(None)).Single(d => d.Name == _db).DataBytes);
+
+        var slow = await _server.Reports.GetSlowQueriesAsync(None);
+        Assert.NotEmpty(slow);
+        Assert.All(slow, q => Assert.True(q.Runs > 0 && q.Sql.Length > 0));
+    }
+
+    [Fact]
+    public async Task Searches_names_code_and_values()
+    {
+        await Run("""
+            CREATE TABLE dbo.[Od'd ]]T] ([Te'x]]t] nvarchar(max), V varchar(20), N int, M decimal(38,10), F float, R real, D datetime2, DT date, G uniqueidentifier, B varbinary(10), X xml, Old ntext)
+            INSERT dbo.[Od'd ]]T] VALUES (REPLICATE(CAST(N'x' AS nvarchar(max)), 9000) + N'නිමල්100%', 'abc', 42, 42, 42, 42, '2025-03-04 10:20', '2025-03-04', '6F9619FF-8B86-D011-B42D-00C04FC964FF', 0x01, '<a>42</a>', N'old නිමල්')
+            """);
+        var search = _server.Search;
+        var hits = await search.FindInCodeAsync(_db, "PRODUCT", None);
+        Assert.Contains(hits, h => h is { Place: SearchPlace.Name, Object: { Name: "Product", Kind: NodeKind.Table } });
+        Assert.Contains(hits, h => h is { Place: SearchPlace.Column, Object.Name: "Product" } && h.Detail == "ProductId (int)");
+        Assert.Contains(hits, h => h is { Place: SearchPlace.Code, Object: { Name: "trProduct", Kind: NodeKind.Trigger } });
+        Assert.Equal("Line 2: CREATE   PROCEDURE dbo.GetProduct @id int, @count int OUTPUT AS SELECT * FROM dbo.Product WHERE ProductId = @id; SET @count = @@ROWCOUNT",
+            hits.Single(h => h is { Place: SearchPlace.Code, Object.Name: "GetProduct" }).Detail);
+        Assert.Empty(await search.FindInCodeAsync(_db, "%", None)); // not a wildcard
+        Assert.Empty(await search.FindInCodeAsync(_db, "සිංහල", None));
+
+        async Task<List<SearchHit>> Values(string text, CancellationToken ct = default)
+        {
+            var found = new ValueRecorder();
+            Assert.Empty(await search.FindValuesAsync(_db, text, found, ct));
+            // Each result opens the rows it counted.
+            foreach (var hit in found.Hits)
+            {
+                Assert.Single((await Run(hit.Sql!)).Results[0].Rows);
+                Assert.True(Provider.Dialect.Analyze(hit.Sql!).IsReadOnly);
+            }
+            return found.Hits;
+        }
+        static string[] Columns(List<SearchHit> hits) => hits.Select(h => h.Detail[..h.Detail.IndexOf(':')]).Order(StringComparer.Ordinal).ToArray();
+        var text = await Values("නිමල්");
+        Assert.Equal(["Old", "Te'x]t"], Columns(text));
+        Assert.Contains("නිමල්100%", text.Single(h => h.Detail.StartsWith("Te")).Detail);
+        Assert.Equal(["V"], Columns(await Values("BC")));
+        Assert.Equal(["F", "M", "N", "R"], Columns(await Values("42")));
+        Assert.Equal(["D", "DT"], Columns(await Values("2025-03-04")));
+        Assert.Equal(["G"], Columns(await Values("6f9619ff-8b86-d011-b42d-00c04fc964ff")));
+        Assert.Equal(["Name"], Columns(await Values("sandal")));
+        Assert.Empty(await Values("it's ] not [ here"));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Values("x", new CancellationToken(true)));
+    }
+
+    private sealed class ValueRecorder : IProgress<ValueSearchProgress>
+    {
+        public readonly List<SearchHit> Hits = [];
+        public void Report(ValueSearchProgress value) => Hits.AddRange(value.Found);
+    }
+
+    [Fact]
     public async Task Admin()
     {
         var items = await _server.Admin.GetDatabasePropertiesAsync(_db, None);

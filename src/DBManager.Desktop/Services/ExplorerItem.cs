@@ -71,7 +71,7 @@ public sealed class ExplorerItem : Observable
         NodeKind.Key => "\uE8D7",
         NodeKind.Index => "\uE8CB",
         NodeKind.Trigger => "\uE945",
-        NodeKind.Login => "\uE77B",
+        NodeKind.Login or NodeKind.User =>"\uE77B",
         _ => "\uE9D5",
     };
 
