@@ -28,6 +28,10 @@ public static class ValueFormatter
         _ => value.ToString("yyyy-MM-dd HH:mm:ss.FFFFFFF", CultureInfo.InvariantCulture),
     };
 
+    public static string FormatSize(long bytes) => bytes >= 1L << 30
+        ? string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{bytes / (double)(1L << 30):N2} GB")
+        : string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{bytes / (double)(1L << 20):N1} MB");
+
     /// <summary>Shortens long values and flattens line breaks so a grid row stays one line high.</summary>
     public static string FormatForGrid(object? value, string dataType, int maxLength = 500)
     {

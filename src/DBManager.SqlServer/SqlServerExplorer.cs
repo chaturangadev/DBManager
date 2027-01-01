@@ -40,17 +40,39 @@ internal sealed class SqlServerExplorer(SqlServerServer server) : ISchemaExplore
         {
             "databases" => await DatabasesAsync(system: false, ct),
             "systemdatabases" => await DatabasesAsync(system: true, ct),
-            "logins" => await server.QueryAsync(null,
-                "SELECT name, type_desc, is_disabled FROM sys.server_principals WHERE type IN ('S','U','G') AND name NOT LIKE '##%' ORDER BY name",
+            // 0x01 is sa, whatever it has been renamed to.
+            "logins" => await server.QueryAsync(null, """
+                SELECT p.name, p.type_desc, p.is_disabled, CAST(IIF(p.sid = 0x01, 1, 0) AS bit),
+                       (SELECT ', ' + r.name FROM sys.server_role_members m JOIN sys.server_principals r ON r.principal_id = m.role_principal_id
+                        WHERE m.member_principal_id = p.principal_id ORDER BY r.name FOR XML PATH(''), TYPE).value('.', 'nvarchar(max)')
+                FROM sys.server_principals p WHERE p.type IN ('S','U','G') AND p.name NOT LIKE '##%' ORDER BY p.name
+                """,
                 r => new ExplorerNode(NodeKind.Login, r.GetString(0))
                 {
-                    Detail = r.GetString(1).Replace('_', ' ').ToLowerInvariant() + (r.GetBoolean(2) ? ", disabled" : ""),
+                    Detail = r.GetString(1).Replace('_', ' ').ToLowerInvariant() + (r.GetBoolean(2) ? ", disabled" : "") + (r.IsDBNull(4) ? "" : r.GetString(4)),
+                    PasswordLogin = r.GetString(1) == "SQL_LOGIN" ? r.GetString(0) : null,
+                    IsDisabled = r.GetString(1) == "WINDOWS_GROUP" ? null : r.GetBoolean(2),
+                    IsBuiltIn = r.GetBoolean(3),
                 }, ct),
             "database" =>
             [
                 Folder("Tables", "tables", db), Folder("Views", "views", db),
                 Folder("Stored procedures", "procedures", db), Folder("Functions", "functions", db),
+                Folder("Users", "users", db),
             ],
+            "users" => await server.QueryAsync(db, """
+                SELECT p.name, STUFF((SELECT ', ' + r.name FROM sys.database_role_members m JOIN sys.database_principals r ON r.principal_id = m.role_principal_id
+                       WHERE m.member_principal_id = p.principal_id ORDER BY r.name FOR XML PATH(''), TYPE).value('.', 'nvarchar(max)'), 1, 2, ''), l.name,
+                       CAST(IIF(p.principal_id = 1, 1, 0) AS bit)
+                FROM sys.database_principals p
+                LEFT JOIN sys.server_principals l ON l.sid = p.sid AND l.type = 'S'
+                WHERE p.type IN ('S','U','G','E','X','C','K') AND p.name NOT IN ('guest','sys','INFORMATION_SCHEMA') ORDER BY p.name
+                """,
+                r => new ExplorerNode(NodeKind.User, r.GetString(0))
+                {
+                    Database = db, Detail = r.IsDBNull(1) ? null : r.GetString(1), PasswordLogin = r.IsDBNull(2) ? null : r.GetString(2),
+                    IsBuiltIn = r.GetBoolean(3),
+                }, ct),
             "tables" => await ObjectsAsync(db, "'U'", NodeKind.Table, "table", true, ct),
             "views" => await ObjectsAsync(db, "'V'", NodeKind.View, "view", true, ct),
             "procedures" => await ObjectsAsync(db, "'P','PC'", NodeKind.Procedure, "procedure", false, ct),

@@ -45,11 +45,15 @@ public enum DbCapabilities
     DataEditing = 8,
     QueryPlans = 16,
     Sessions = 32,
+    Users = 64,
+    Reports = 128,
+    RenameObjects = 256,
+    Search = 512,
 }
 
 public enum NodeKind
 {
-    Folder, Database, Table, View, Procedure, Function, Column, Key, Index, Trigger, Login, Constraint
+    Folder, Database, Table, View, Procedure, Function, Column, Key, Index, Trigger, Login, Constraint, User
 }
 
 /// <summary>Identifies a database object. Schema is empty for engines without schemas.</summary>
@@ -64,6 +68,15 @@ public sealed record ExplorerNode(NodeKind Kind, string Title)
     public string Database { get; init; } = "";
     public bool CanExpand { get; init; }
     public bool IsUnavailable { get; init; }
+
+    /// <summary>The login whose password can be reset from here, or null for Windows accounts and everything else.</summary>
+    public string? PasswordLogin { get; init; }
+
+    /// <summary>Null when this can't be disabled, as with Windows groups.</summary>
+    public bool? IsDisabled { get; init; }
+
+    /// <summary>A login or user the server always has. Its roles can't be changed and it can't be deleted.</summary>
+    public bool IsBuiltIn { get; init; }
 }
 
 public sealed record DatabaseInfo(string Name, string State, bool IsOnline, bool IsSystem);
@@ -94,6 +107,8 @@ public interface IQuerySink
 }
 
 public sealed record ScriptBatch(string Text, int StartLine, int RepeatCount);
+
+public readonly record struct TextRange(int Start, int Length);
 
 // ---------- Scripting ----------
 
@@ -160,8 +175,80 @@ public sealed record SessionInfo(int Id, string Login, string Host, string Progr
 
 public sealed record PropertyItem(string Group, string Name, string Value);
 
+public enum LoginSource { NewPassword, NewWindows, Existing }
+
+/// <summary>A login to create or reuse, and optionally its user in one database. A class, because a record's ToString would show the password.</summary>
+public sealed class NewUserRequest(LoginSource source, string login)
+{
+    public LoginSource Source { get; } = source;
+    public string Login { get; } = login;
+    public string Password { get; init; } = "";
+    public bool EnforcePasswordPolicy { get; init; } = true;
+
+    /// <summary>Empty creates only the login.</summary>
+    public string Database { get; init; } = "";
+    public IReadOnlyList<string> Roles { get; init; } = [];
+}
+
+/// <summary>AcceptsPasswords is false when the server only allows Windows accounts to sign in.</summary>
+public sealed record LoginOptions(bool AcceptsPasswords, IReadOnlyList<string> Logins);
+
+/// <summary>A database or server role. Description is empty for roles people made themselves.</summary>
+public sealed record RoleInfo(string Name, string Description);
+
+public enum SecurableKind { Database, Schema, Object }
+
+/// <summary>Something permissions apply to. Schema is empty for a database or schema, whose own name is in Name.</summary>
+public sealed record SecurableRef(SecurableKind Kind, string Schema, string Name);
+
+/// <summary>Type is for display, for example "Table". Permissions lists the ones worth offering for it.</summary>
+public sealed record Securable(SecurableRef Ref, string Type, IReadOnlyList<string> Permissions);
+
+/// <summary>AllowAndPassOn means the user can also give the permission to others.</summary>
+public enum PermissionState { NotSet, Allow, AllowAndPassOn, Deny }
+
+public sealed record PermissionItem(SecurableRef Target, string Permission, PermissionState State);
+
+/// <summary>Users whose login doesn't exist on this server, and the logins free to take them over.</summary>
+public sealed record MissingLogins(IReadOnlyList<string> Users, IReadOnlyList<string> Logins);
+
+// ---------- Dependencies and reports ----------
+
+/// <summary>
+/// UsesThis is true for something that depends on the object asked about, and false for something the object depends on.
+/// ByName marks a reference written in code, which breaks when the name changes.
+/// </summary>
+public sealed record ObjectDependency(bool UsesThis, string Name, string Type, string Detail, bool ByName);
+
+public sealed record DatabaseSize(string Name, long DataBytes, long LogBytes)
+{
+    public long TotalBytes => DataBytes + LogBytes;
+}
+
+public sealed record DatabaseSpace(long DataBytes, long DataUsedBytes, long LogBytes, long LogUsedBytes);
+
+public sealed record TableSize(string Schema, string Name, long Rows, long DataBytes, long IndexBytes, long UnusedBytes)
+{
+    public long TotalBytes => DataBytes + IndexBytes + UnusedBytes;
+}
+
+public sealed record SlowQuery(string Database, string Sql, long Runs, double TotalSeconds, double AverageMs, double AverageReads, DateTime LastRun);
+
 // ---------- Completion ----------
 
 public sealed record SchemaColumn(string Name, string DataType);
 
 public sealed record SchemaObject(string Schema, string Name, NodeKind Kind, IReadOnlyList<SchemaColumn> Columns);
+
+// ---------- Search ----------
+
+public enum SearchPlace { Name, Column, Code, Value }
+
+public sealed record SearchHit(SearchPlace Place, DbObjectRef Object, string Type, string Detail)
+{
+    /// <summary>A query that shows the matching rows, for values found in a table.</summary>
+    public string? Sql { get; init; }
+}
+
+/// <summary>Table is the one being read. Found holds only what is new since the last report.</summary>
+public sealed record ValueSearchProgress(int TablesDone, int TableCount, string Table, IReadOnlyList<SearchHit> Found);

@@ -43,6 +43,80 @@ public class SplitterTests
     public void Go_with_comment() => Assert.Equal(2, _d.Split("SELECT 1\n  GO -- next\nSELECT 2").Count);
 }
 
+public class StatementTests
+{
+    private readonly TsqlDialect _d = new();
+
+    /// <summary>The cursor is at |.</summary>
+    private string? At(string sql)
+    {
+        var at = sql.IndexOf('|');
+        sql = sql.Remove(at, 1);
+        return _d.StatementAt(sql, at) is { } s ? sql.Substring(s.Start, s.Length) : null;
+    }
+
+    /// <summary>Statements are separated by ~, and each must be found from both of its ends.</summary>
+    [Theory]
+    [InlineData("SELECT 1~SELECT 2")]
+    [InlineData("SELECT 1;~DELETE FROM t WHERE a = 1;~SELECT 2")]
+    [InlineData("SELECT a\nFROM t\nWHERE b = 1~UPDATE t SET a = CASE WHEN b = 1 THEN 2 ELSE 3 END WHERE b = 2~SET NOCOUNT ON~UPDATE t SET a = 1")]
+    [InlineData("INSERT INTO t (a)\nSELECT 1\nUNION ALL\nSELECT 2~SELECT 3")]
+    [InlineData("INSERT t EXEC p 1~EXEC p 2")]
+    [InlineData("INSERT t (a) VALUES (1)~SELECT * FROM t")]
+    [InlineData("SELECT 1~;WITH x AS (SELECT 1 a)\nDELETE FROM x WHERE a = 1~SELECT 2")]
+    [InlineData("WITH x AS (SELECT 1 a)\nINSERT INTO t\nSELECT a FROM x~SELECT 2")]
+    [InlineData("DECLARE @a int = 1~IF @a = 1\n  DELETE FROM t\nELSE IF EXISTS (SELECT 1)\n  SELECT 2;\nELSE\n  SELECT 3~SELECT 4")]
+    [InlineData("WHILE @a < 3\nBEGIN\n  SET @a += 1\n  IF @a = 2 BEGIN BREAK END\nEND~SELECT 5")]
+    [InlineData("BEGIN TRY\n  SELECT 1\nEND TRY\nBEGIN CATCH\n  THROW;\nEND CATCH~SELECT 2")]
+    [InlineData("BEGIN TRAN~UPDATE t SET a = 1~COMMIT")]
+    [InlineData("MERGE t USING s ON t.a = s.a WHEN MATCHED THEN UPDATE SET b = 1 WHEN NOT MATCHED THEN INSERT (a) VALUES (1);~SELECT 1")]
+    [InlineData("SELECT a FROM t ORDER BY a OFFSET 0 ROWS FETCH NEXT 5 ROWS ONLY~SELECT 2")]
+    [InlineData("GRANT SELECT, INSERT ON t TO u WITH GRANT OPTION~SELECT 1")]
+    [InlineData("REVOKE GRANT OPTION FOR SELECT ON t FROM u CASCADE~DENY EXECUTE TO u~SELECT 1")]
+    [InlineData("DECLARE c CURSOR FOR SELECT a FROM t FOR UPDATE~OPEN c~FETCH NEXT FROM c INTO @a~CLOSE c~DEALLOCATE c")]
+    [InlineData("ALTER TABLE t DROP COLUMN a~ALTER TABLE t ALTER COLUMN b int~DROP TABLE IF EXISTS t~SELECT 1")]
+    [InlineData("CREATE TABLE t (a int)~ALTER TABLE t ADD CONSTRAINT f FOREIGN KEY (a) REFERENCES b (a) ON DELETE SET NULL ON UPDATE CASCADE~SELECT 1")]
+    [InlineData("ALTER DATABASE d SET SINGLE_USER WITH ROLLBACK IMMEDIATE~DROP DATABASE d")]
+    [InlineData("SELECT 1 -- DELETE FROM t\n  + 2~SELECT 'DROP TABLE t'")]
+    [InlineData("CREATE OR ALTER PROCEDURE p AS\nSELECT 1\nSELECT 2~GO~SELECT 3")]
+    public void Finds_each_statement(string script)
+    {
+        var parts = script.Split('~');
+        var sql = string.Join("\n", parts);
+        var at = 0;
+        foreach (var part in parts)
+        {
+            if (part != "GO")
+            {
+                var expected = part.TrimStart(';');
+                foreach (var position in new[] { at, at + part.Length })
+                    Assert.Equal(expected, _d.StatementAt(sql, position) is { } s ? sql.Substring(s.Start, s.Length) : null);
+            }
+            at += part.Length + 1;
+        }
+    }
+
+    [Theory]
+    [InlineData("SELECT 1; SEL|ECT 2; SELECT 3", "SELECT 2;")]
+    [InlineData("SELECT 1;| SELECT 2", "SELECT 1;")]
+    [InlineData("  |  SELECT 1", "SELECT 1")]
+    [InlineData("SELECT 1 -- no|te", "SELECT 1")]
+    [InlineData("SELECT 1\n|\nSELECT 2", null)]
+    [InlineData("-- not|e\nDELETE FROM t", null)]
+    [InlineData("SELECT 1\nG|O\nSELECT 2", null)]
+    [InlineData("SELECT 1\r\nGO\r\n\r\nDELETE|\r\nFROM t\r\n", "DELETE\r\nFROM t")]
+    [InlineData("|", null)]
+    public void Goes_by_the_line(string sql, string? expected) => Assert.Equal(expected, At(sql));
+
+    [Fact]
+    public void Survives_deep_nesting_and_unfinished_code()
+    {
+        Assert.NotNull(_d.StatementAt(string.Concat(Enumerable.Repeat("BEGIN ", 50_000)), 0));
+        foreach (var sql in new[] { "IF", "IF @a = 1", "BEGIN", "BEGIN TRY", "ELSE", "END", "WITH", "CREATE OR", "IF 1 = 1 SELECT 1 ELSE", "SELECT (", ")" })
+            Assert.NotNull(_d.StatementAt(sql, 0));
+    }
+}
+
 public class RiskTests
 {
     private readonly TsqlDialect _d = new();
@@ -295,6 +369,33 @@ public class StoreTests : IDisposable
         File.WriteAllText(Path.Combine(_folder, "connections.json"), "{ nope", Encoding.UTF8);
         Assert.Empty(new ProfileStore(_folder, new Desktop.Services.DpapiProtector()).LoadProfiles());
         Assert.True(File.Exists(Path.Combine(_folder, "connections.json.damaged")));
+    }
+
+    [Fact]
+    public void Tabs_are_encrypted_and_only_one_app_keeps_them()
+    {
+        var protector = new Desktop.Services.DpapiProtector();
+        var store = new ProfileStore(_folder, protector);
+        Assert.Empty(store.LoadTabs());
+        store.SaveTabs([new SavedTab { Engine = "SqlServer", Server = "HOST", Title = "Query 1", Database = "d", Text = "ALTER LOGIN x WITH PASSWORD = 'S3cret!' -- සිංහල", HasChanges = true }]);
+        var file = Path.Combine(_folder, "tabs.json");
+        Assert.DoesNotContain("S3cret!", File.ReadAllText(file));
+        var tab = Assert.Single(store.LoadTabs());
+        Assert.EndsWith("සිංහල", tab.Text);
+        Assert.True(tab.Matches(new ConnectionProfile { Server = "host" }));
+        Assert.False(tab.Matches(new ConnectionProfile { Server = "other" }));
+        Assert.False(tab.Matches(new ConnectionProfile { Server = "host", Auth = AuthMode.Password, UserName = "u" }));
+
+        // Written on another PC: keep the file for it instead of overwriting it.
+        File.WriteAllText(file, File.ReadAllText(file).Replace("\"ProtectedText\": \"", "\"ProtectedText\": \"AAAA"));
+        Assert.Empty(store.LoadTabs());
+        Assert.True(File.Exists(file + ".unreadable"));
+
+        Assert.True(store.TryLockTabs());
+        Assert.False(new ProfileStore(_folder, protector).TryLockTabs());
+        store.Dispose();
+        using var next = new ProfileStore(_folder, protector);
+        Assert.True(next.TryLockTabs());
     }
 
     [Fact]

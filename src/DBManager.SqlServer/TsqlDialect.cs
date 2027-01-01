@@ -105,6 +105,26 @@ public sealed partial class TsqlDialect : ISqlDialect
         }
     }
 
+    public TextRange? StatementAt(string script, int position)
+    {
+        var first = position == 0 ? 0 : script.LastIndexOf('\n', position - 1) + 1;
+        var last = script.IndexOf('\n', position) is var end and >= 0 ? end : script.Length;
+
+        TextRange? nearest = null;
+        int line = 1, offset = 0;
+        foreach (var batch in Split(script))
+        {
+            for (; line < batch.StartLine; line++) offset = script.IndexOf('\n', offset) + 1;
+            foreach (var (start, stop) in TsqlStatements.Find(batch.Text))
+            {
+                if (offset + start > last || offset + stop < first) continue;
+                // Several can share a line. Take the one the cursor is in or just after, otherwise the first.
+                if (nearest == null || offset + start <= position) nearest = new TextRange(offset + start, stop - start);
+            }
+        }
+        return nearest;
+    }
+
     // ---------- Risk analysis ----------
 
     private static readonly HashSet<string> ReadStarters = Set("SELECT WITH USE SET DECLARE PRINT IF BEGIN WHILE WAITFOR COMMIT ROLLBACK RETURN");

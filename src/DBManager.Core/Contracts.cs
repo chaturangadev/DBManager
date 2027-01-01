@@ -23,6 +23,8 @@ public interface IDbServer
     ITableDataEditor DataEditor { get; }
     IBackupService Backup { get; }
     IServerAdmin Admin { get; }
+    IReportService Reports { get; }
+    ISearchService Search { get; }
 
     Task<ServerInfo> TestAsync(CancellationToken ct);
 
@@ -41,6 +43,9 @@ public interface ISqlDialect
     string SelectTop(DbObjectRef obj, int rows);
     IReadOnlyList<ScriptBatch> Split(string script);
     ScriptRisk Analyze(string script);
+
+    /// <summary>The statement on the line at this position, or null when that line has none.</summary>
+    TextRange? StatementAt(string script, int position);
     IReadOnlyList<string> Keywords { get; }
 }
 
@@ -111,7 +116,71 @@ public interface IServerAdmin
     Task RenameDatabaseAsync(string name, string newName, CancellationToken ct);
     Task DropDatabaseAsync(string name, bool closeConnections, CancellationToken ct);
     Task DropObjectAsync(DbObjectRef obj, CancellationToken ct);
+
+    /// <summary>Code that mentions the old name isn't changed.</summary>
+    Task RenameObjectAsync(DbObjectRef obj, string newName, CancellationToken ct);
     Task<IReadOnlyList<PropertyItem>> GetDatabasePropertiesAsync(string name, CancellationToken ct);
     Task<IReadOnlyList<SessionInfo>> GetSessionsAsync(CancellationToken ct);
     Task KillSessionAsync(int sessionId, CancellationToken ct);
+    Task<LoginOptions> GetLoginOptionsAsync(CancellationToken ct);
+    Task<IReadOnlyList<RoleInfo>> GetRolesAsync(string database, CancellationToken ct);
+
+    /// <summary>Creates the login, the user and its role memberships together, or none of them.</summary>
+    Task CreateUserAsync(NewUserRequest request, CancellationToken ct);
+
+    /// <summary>Removes the user from one database. Its login stays.</summary>
+    Task DropUserAsync(string database, string user, CancellationToken ct);
+
+    /// <summary>Removes the login. Its users stay in their databases but can't sign in.</summary>
+    Task DropLoginAsync(string login, CancellationToken ct);
+
+    /// <summary>Sets a new password and unlocks the login if it was locked out.</summary>
+    Task SetPasswordAsync(string login, string password, CancellationToken ct);
+
+    /// <summary>A disabled login can't sign in, but anyone already signed in stays connected. Refuses to disable the login in use.</summary>
+    Task SetLoginEnabledAsync(string login, bool enabled, CancellationToken ct);
+
+    Task<IReadOnlyList<RoleInfo>> GetServerRolesAsync(CancellationToken ct);
+    Task<IReadOnlyList<string>> GetLoginRolesAsync(string login, CancellationToken ct);
+
+    /// <summary>Makes every change or none of them. Refuses to remove your own last route to full control of the server.</summary>
+    Task ChangeServerRolesAsync(string login, IReadOnlyList<string> add, IReadOnlyList<string> remove, CancellationToken ct);
+
+    Task<IReadOnlyList<string>> GetUserRolesAsync(string database, string user, CancellationToken ct);
+
+    /// <summary>Makes every change or none of them.</summary>
+    Task ChangeRolesAsync(string database, string user, IReadOnlyList<string> add, IReadOnlyList<string> remove, CancellationToken ct);
+
+    Task<IReadOnlyList<Securable>> GetSecurablesAsync(string database, CancellationToken ct);
+
+    /// <summary>Only permissions given directly to the user, not those that come from roles or apply to single columns.</summary>
+    Task<IReadOnlyList<PermissionItem>> GetPermissionsAsync(string database, string user, CancellationToken ct);
+
+    /// <summary>Makes every change or none of them.</summary>
+    Task SetPermissionsAsync(string database, string user, IReadOnlyList<PermissionItem> changes, CancellationToken ct);
+
+    Task<MissingLogins> GetMissingLoginsAsync(string database, CancellationToken ct);
+
+    /// <summary>Connects users to logins. Makes every change or none of them.</summary>
+    Task AssignLoginsAsync(string database, IReadOnlyList<(string User, string Login)> changes, CancellationToken ct);
+}
+
+public interface IReportService
+{
+    Task<IReadOnlyList<ObjectDependency>> GetDependenciesAsync(DbObjectRef obj, CancellationToken ct);
+    Task<IReadOnlyList<DatabaseSize>> GetDatabaseSizesAsync(CancellationToken ct);
+    Task<DatabaseSpace> GetSpaceAsync(string database, CancellationToken ct);
+    Task<IReadOnlyList<TableSize>> GetTableSizesAsync(string database, CancellationToken ct);
+
+    /// <summary>The statements that took the most time in total, from those the server still remembers.</summary>
+    Task<IReadOnlyList<SlowQuery>> GetSlowQueriesAsync(CancellationToken ct);
+}
+
+public interface ISearchService
+{
+    /// <summary>Looks in object names, column names and the code of views, procedures, functions and triggers.</summary>
+    Task<IReadOnlyList<SearchHit>> FindInCodeAsync(string database, string text, CancellationToken ct);
+
+    /// <summary>Reads every table. Text matches any part of a value; numbers, dates and unique identifiers match whole. Returns the tables it couldn't read, with the reason.</summary>
+    Task<IReadOnlyList<string>> FindValuesAsync(string database, string text, IProgress<ValueSearchProgress> progress, CancellationToken ct);
 }

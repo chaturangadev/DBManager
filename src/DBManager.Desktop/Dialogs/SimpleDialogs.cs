@@ -85,6 +85,80 @@ public sealed class PromptWindow : SimpleDialog
         new PromptWindow(title, $"Type {name} to confirm", button, "", name, message) { Owner = owner }.ShowDialog() == true;
 }
 
+/// <summary>Sets a new password for a login. Stays open when the server refuses the password, so another can be tried.</summary>
+public sealed class PasswordWindow : SimpleDialog
+{
+    public PasswordWindow(ServerConnection connection, string login) : base("Reset password", 440)
+    {
+        var first = new PasswordBox { MaxLength = 128 };
+        var second = new PasswordBox { MaxLength = 128 };
+        AutomationProperties.SetName(first, "New password");
+        AutomationProperties.SetName(second, "New password again");
+        var status = new TextBlock { TextWrapping = TextWrapping.Wrap, MinHeight = 18, Margin = new Thickness(0, 12, 0, 0) };
+        AutomationProperties.SetLiveSetting(status, AutomationLiveSetting.Assertive);
+        var ok = MakeButton("Reset password", "PrimaryButton");
+        ok.IsDefault = true;
+        ok.IsEnabled = false;
+        var cancel = MakeButton("Cancel");
+        cancel.IsCancel = true;
+        var running = false;
+
+        void Show(string text, string brush)
+        {
+            status.Text = text;
+            status.Foreground = Res<Brush>(brush);
+        }
+        void Check()
+        {
+            ok.IsEnabled = first.Password.Length > 0 && first.Password == second.Password;
+            Show(second.Password.Length > 0 && !ok.IsEnabled ? "The passwords don't match." : "", "WarningBrush");
+        }
+        void SetRunning(bool value)
+        {
+            running = value;
+            first.IsEnabled = second.IsEnabled = ok.IsEnabled = cancel.IsEnabled = !value;
+        }
+        first.PasswordChanged += (_, _) => Check();
+        second.PasswordChanged += (_, _) => Check();
+        ok.Click += (_, _) => Ui.Run(async () =>
+        {
+            if (!Ui.CheckWritable(connection)) return;
+            SetRunning(true);
+            try
+            {
+                await connection.Server.Admin.SetPasswordAsync(login, first.Password, CancellationToken.None);
+                NewPassword = first.Password;
+                SetRunning(false);
+                DialogResult = true;
+            }
+            catch (Exception ex)
+            {
+                Log.Error("Reset password", ex);
+                SetRunning(false);
+                Show($"The password wasn't changed. {ex.Message}", "DangerBrush");
+            }
+        });
+        Closing += (_, e) => e.Cancel = running;
+
+        var panel = new StackPanel { Margin = new Thickness(20) };
+        panel.Children.Add(new TextBlock
+        {
+            Text = $"Set a new password for {login}. Apps that sign in with the old one stop working until you update them.",
+            TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 14),
+        });
+        panel.Children.Add(new TextBlock { Text = "New password", Margin = new Thickness(0, 0, 0, 5) });
+        panel.Children.Add(first);
+        panel.Children.Add(new TextBlock { Text = "New password again", Margin = new Thickness(0, 12, 0, 5) });
+        panel.Children.Add(second);
+        panel.Children.Add(status);
+        panel.Children.Add(ButtonRow(ok, cancel));
+        Content = panel;
+        Loaded += (_, _) => first.Focus();
+    }
+
+    public string NewPassword { get; private set; } = "";
+}
+
 /// <summary>Shows one long value.</summary>
 public sealed class TextWindow : SimpleDialog
 {

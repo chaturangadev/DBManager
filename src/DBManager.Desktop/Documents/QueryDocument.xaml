@@ -11,6 +11,7 @@
                     <Button x:Name="RunButton" Style="{StaticResource PrimaryButton}" Click="OnRun" ToolTip="Run the selection, or everything (F5)">
                         <StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource Icon}" FontSize="12" Text="&#xE768;" Margin="0,0,6,0" /><TextBlock Text="Run" /></StackPanel>
                     </Button>
+                    <Button x:Name="RunStatementButton" Content="Run statement" Margin="6,0,0,0" Click="OnRunStatement" ToolTip="Run only the statement at the cursor (Ctrl+Shift+Enter)" />
                     <Button x:Name="StopButton" Margin="6,0,0,0" Click="OnStop" IsEnabled="False" ToolTip="Stop the running query (Esc)">
                         <StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource Icon}" FontSize="12" Text="&#xE71A;" Margin="0,0,6,0" /><TextBlock Text="Stop" /></StackPanel>
                     </Button>

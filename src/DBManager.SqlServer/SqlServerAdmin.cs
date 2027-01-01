@@ -3,7 +3,7 @@ using Microsoft.Data.SqlClient;
 
 namespace DBManager.SqlServer;
 
-internal sealed class SqlServerAdmin(SqlServerServer server) : IServerAdmin
+internal sealed partial class SqlServerAdmin(SqlServerServer server) : IServerAdmin
 {
     private readonly ISqlDialect _d = server.Provider.Dialect;
 
@@ -46,6 +46,15 @@ internal sealed class SqlServerAdmin(SqlServerServer server) : IServerAdmin
     public Task DropObjectAsync(DbObjectRef obj, CancellationToken ct) =>
         server.ExecuteAsync(obj.Database, SqlServerScripter.DropStatement(_d, obj), ct);
 
+    public Task RenameObjectAsync(DbObjectRef obj, string newName, CancellationToken ct)
+    {
+        // sp_rename takes the new name literally, so "dbo.New" would become a table called [dbo.New].
+        if (newName.StartsWith(obj.Schema + ".", StringComparison.OrdinalIgnoreCase) || newName.StartsWith('['))
+            throw new InvalidOperationException("Enter only the new name, without the schema or brackets.");
+        return server.ExecuteAsync(obj.Database, "EXEC sys.sp_rename @objname = @old, @newname = @new, @objtype = 'OBJECT'", ct,
+            ("@old", _d.QualifiedName(obj)), ("@new", newName));
+    }
+
     public async Task<IReadOnlyList<PropertyItem>> GetDatabasePropertiesAsync(string name, CancellationToken ct)
     {
         var items = new List<PropertyItem>();
@@ -71,7 +80,7 @@ internal sealed class SqlServerAdmin(SqlServerServer server) : IServerAdmin
 
         items.AddRange(await SqlServerServer.QueryAsync(conn, """
             SELECT name, type_desc, CAST(size AS bigint) * 8192, physical_name FROM sys.master_files WHERE database_id = DB_ID(@n) ORDER BY type, file_id
-            """, r => new PropertyItem("Files", $"{r.GetString(0)} ({r.GetString(1).ToLowerInvariant()})", $"{FormatSize(r.GetInt64(2))}  {r.GetString(3)}"), ct, ("@n", name)));
+            """, r => new PropertyItem("Files", $"{r.GetString(0)} ({r.GetString(1).ToLowerInvariant()})", $"{ValueFormatter.FormatSize(r.GetInt64(2))}  {r.GetString(3)}"), ct, ("@n", name)));
 
         try
         {
@@ -86,8 +95,6 @@ internal sealed class SqlServerAdmin(SqlServerServer server) : IServerAdmin
         }
         return items;
     }
-
-    private static string FormatSize(long bytes) => bytes >= 1L << 30 ? $"{bytes / (double)(1L << 30):N2} GB" : $"{bytes / (double)(1L << 20):N1} MB";
 
     public async Task<IReadOnlyList<SessionInfo>> GetSessionsAsync(CancellationToken ct) => await server.QueryAsync("master", """
         SELECT s.session_id, s.login_name, ISNULL(s.host_name, ''), ISNULL(s.program_name, ''), ISNULL(DB_NAME(s.database_id), ''),
@@ -104,4 +111,67 @@ internal sealed class SqlServerAdmin(SqlServerServer server) : IServerAdmin
             r.IsDBNull(7) ? null : r.GetInt16(7), r.GetInt64(8), r.GetInt64(9), r.IsDBNull(10) ? null : r.GetDateTime(10), r.GetString(11)), ct);
 
     public Task KillSessionAsync(int sessionId, CancellationToken ct) => server.ExecuteAsync("master", $"KILL {sessionId}", ct);
+
+    public async Task<LoginOptions> GetLoginOptionsAsync(CancellationToken ct)
+    {
+        await using var conn = await server.OpenAsync("master", ct);
+        var windowsOnly = (await SqlServerServer.QueryAsync(conn, "SELECT CAST(SERVERPROPERTY('IsIntegratedSecurityOnly') AS int)",
+            r => !r.IsDBNull(0) && r.GetInt32(0) == 1, ct))[0];
+        // 0x01 is sa, which is already the owner everywhere and can't be given a user.
+        var logins = await SqlServerServer.QueryAsync(conn,
+            "SELECT name FROM sys.server_principals WHERE type IN ('S','U','G') AND name NOT LIKE '##%' AND sid <> 0x01 ORDER BY name",
+            r => r.GetString(0), ct);
+        return new LoginOptions(!windowsOnly, logins);
+    }
+
+    public async Task<IReadOnlyList<RoleInfo>> GetRolesAsync(string database, CancellationToken ct) => await server.QueryAsync(database,
+        "SELECT name FROM sys.database_principals WHERE type = 'R' AND name <> 'public' ORDER BY is_fixed_role DESC, name",
+        r => new RoleInfo(r.GetString(0), r.GetString(0) switch
+        {
+            "db_datareader" => "read all tables and views",
+            "db_datawriter" => "add, change and delete rows in all tables",
+            "db_ddladmin" => "create, change and delete tables and other objects",
+            "db_owner" => "full control, including deleting the database",
+            "db_backupoperator" => "back up the database",
+            "db_securityadmin" => "manage permissions and roles",
+            "db_accessadmin" => "add and remove users",
+            "db_denydatareader" => "never allowed to read tables",
+            "db_denydatawriter" => "never allowed to change rows",
+            _ => "",
+        }), ct);
+
+    public Task CreateUserAsync(NewUserRequest request, CancellationToken ct)
+    {
+        if (request.Login.Length == 0) throw new InvalidOperationException("Enter a login name.");
+        if (request.Source == LoginSource.Existing && request.Database.Length == 0) throw new InvalidOperationException("Choose a database.");
+        if (request.Source == LoginSource.NewPassword && request.Password.Length == 0) throw new InvalidOperationException("Enter a password.");
+
+        var name = _d.Quote(request.Login);
+        var steps = new List<string>();
+        // CREATE LOGIN doesn't take parameters, so the password has to be a literal.
+        if (request.Source == LoginSource.NewPassword)
+            steps.Add($"CREATE LOGIN {name} WITH PASSWORD = {TsqlDialect.StringLiteral(request.Password)}, CHECK_POLICY = {(request.EnforcePasswordPolicy ? "ON" : "OFF")};");
+        else if (request.Source == LoginSource.NewWindows)
+            steps.Add($"CREATE LOGIN {name} FROM WINDOWS;");
+        if (request.Database.Length > 0)
+        {
+            steps.Add($"CREATE USER {name} FOR LOGIN {name};");
+            steps.AddRange(request.Roles.Select(role => $"ALTER ROLE {_d.Quote(role)} ADD MEMBER {name};"));
+        }
+        // XACT_ABORT makes any error undo everything, so a failed role never leaves a half-made login behind.
+        var sql = $"SET XACT_ABORT ON;\r\nBEGIN TRANSACTION;\r\n{string.Join("\r\n", steps)}\r\nCOMMIT TRANSACTION;";
+        return server.ExecuteAsync(request.Database.Length > 0 ? request.Database : "master", sql, ct);
+    }
+
+    public Task DropUserAsync(string database, string user, CancellationToken ct) =>
+        server.ExecuteAsync(database, $"DROP USER {_d.Quote(user)}", ct);
+
+    public Task DropLoginAsync(string login, CancellationToken ct) =>
+        server.ExecuteAsync("master", $"DROP LOGIN {_d.Quote(login)}", ct);
+
+    public Task SetPasswordAsync(string login, string password, CancellationToken ct)
+    {
+        if (password.Length == 0) throw new InvalidOperationException("Enter a password.");
+        return server.ExecuteAsync("master", $"ALTER LOGIN {_d.Quote(login)} WITH PASSWORD = {TsqlDialect.StringLiteral(password)} UNLOCK", ct);
+    }
 }

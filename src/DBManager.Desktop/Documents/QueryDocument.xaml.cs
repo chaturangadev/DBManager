@@ -57,6 +57,7 @@ public partial class QueryDocument : UserControl, IDocument, IQuerySink
         Editor.TextArea.TextView.CurrentLineBorder = new Pen(Brushes.Transparent, 0);
         SearchPanel.Install(Editor);
         Editor.Text = text;
+        DatabaseBox.SelectionChanged += (_, _) => StateChanged?.Invoke(this, EventArgs.Empty);
         Editor.TextChanged += (_, _) => { _discardable = false; StateChanged?.Invoke(this, EventArgs.Empty); };
         Editor.TextArea.TextEntered += OnTextEntered;
         Editor.TextArea.TextEntering += OnTextEntering;
@@ -116,7 +117,31 @@ public partial class QueryDocument : UserControl, IDocument, IQuerySink
         return true;
     }
 
+    /// <summary>For reopening this tab next time.</summary>
+    public SavedTab ToSavedTab() => new()
+    {
+        Engine = Connection.Profile.Engine, Server = Connection.Profile.Server, Auth = Connection.Profile.Auth, UserName = Connection.Profile.UserName,
+        ServerDisplayName = Connection.Profile.DisplayName, Database = Database, Title = Title, FilePath = FilePath,
+        HasChanges = Editor.Text != _savedText, IsGenerated = _discardable, Text = Editor.Text,
+    };
+
+    public void Restore(SavedTab tab, bool hasChanges)
+    {
+        FilePath = tab.FilePath;
+        _savedText = hasChanges ? "\0" : Editor.Text;
+        _discardable = tab.IsGenerated;
+        StateChanged?.Invoke(this, EventArgs.Empty);
+    }
+
     public async Task<bool> CanCloseAsync()
+    {
+        if (!await CanStopAsync()) return false;
+        if (!IsDirty) return true;
+        return Ui.AskSave($"Save changes to {Title}?") switch { true => await SaveAsync(), false => true, null => false };
+    }
+
+    /// <summary>Asks about a running query or an open transaction, but not about unsaved text.</summary>
+    public async Task<bool> CanStopAsync()
     {
         if (_cts != null)
         {
@@ -131,8 +156,7 @@ public partial class QueryDocument : UserControl, IDocument, IQuerySink
             catch (Exception ex) { Log.Error("Checking for a transaction", ex); } // a dead connection has nothing to lose
             if (open > 0 && !Ui.Confirm($"{Title} has an open transaction. Closing the tab rolls it back and its changes are lost. Close anyway?", "Open transaction")) return false;
         }
-        if (!IsDirty) return true;
-        return Ui.AskSave($"Save changes to {Title}?") switch { true => await SaveAsync(), false => true, null => false };
+        return true;
     }
 
     public async ValueTask DisposeAsync()
@@ -199,18 +223,48 @@ public partial class QueryDocument : UserControl, IDocument, IQuerySink
         StatusText.Text = "Stopping...";
     }
 
-    public void Run() => Ui.Run(RunAsync, "The query couldn't run");
+    public void Run() => Ui.Run(() => RunAsync(statementOnly: false), "The query couldn't run");
+    private void RunStatement() => Ui.Run(() => RunAsync(statementOnly: true), "The query couldn't run");
+    private void OnRunStatement(object sender, RoutedEventArgs e) => RunStatement();
 
-    private async Task RunAsync()
+    /// <summary>Selects the first place this text appears, once the tab is on screen.</summary>
+    public void Find(string text)
+    {
+        var at = Editor.Text.IndexOf(text, StringComparison.OrdinalIgnoreCase);
+        if (at < 0) return;
+        Dispatcher.BeginInvoke(() =>
+        {
+            if (at + text.Length > Editor.Document.TextLength) return;
+            Editor.Select(at, text.Length);
+            Editor.ScrollToLine(Editor.Document.GetLineByOffset(at).LineNumber);
+        }, DispatcherPriority.ApplicationIdle);
+    }
+
+    private async Task RunAsync(bool statementOnly)
     {
         if (_cts != null) return;
-        var selection = Editor.SelectionLength > 0;
-        var sql = selection ? Editor.SelectedText : Editor.Text;
+        var (start, sql) = Editor.SelectionLength > 0 ? (Editor.SelectionStart, Editor.SelectedText) : (0, Editor.Text);
+        var ranLines = "";
         if (string.IsNullOrWhiteSpace(sql)) return;
         var plan = (PlanMode)PlanBox.SelectedIndex;
 
         ScriptRisk risk;
-        try { risk = Connection.Dialect.Analyze(sql); }
+        try
+        {
+            if (statementOnly && Editor.SelectionLength == 0)
+            {
+                if (Connection.Dialect.StatementAt(sql, Editor.CaretOffset) is not { } statement)
+                {
+                    StatusText.Text = "There's no statement on this line. Put the cursor in one to run it.";
+                    return;
+                }
+                start = statement.Start;
+                sql = sql.Substring(start, statement.Length);
+                int first = Editor.Document.GetLineByOffset(start).LineNumber, last = Editor.Document.GetLineByOffset(start + sql.Length).LineNumber;
+                ranLines = first == last ? $"Line {first} only" : $"Lines {first} to {last} only";
+            }
+            risk = Connection.Dialect.Analyze(sql);
+        }
         catch (FormatException ex) { Ui.ShowError(ex, "The script can't be run"); return; }
         if (plan != PlanMode.Estimated)
         {
@@ -220,10 +274,10 @@ public partial class QueryDocument : UserControl, IDocument, IQuerySink
                 !Ui.Confirm($"These statements have no WHERE clause, so they affect every row:\n\n{string.Join("\n", risk.UnfilteredWrites.Take(8))}\n\nRun them?", "No WHERE clause")) return;
         }
 
-        _lineOffset = selection ? Editor.Document.GetLineByOffset(Editor.SelectionStart).LineNumber - 1 : 0;
+        _lineOffset = Editor.Document.GetLineByOffset(start).LineNumber - 1;
         ClearResults();
         var cts = _cts = new CancellationTokenSource();
-        RunButton.IsEnabled = DatabaseBox.IsEnabled = false;
+        RunButton.IsEnabled = RunStatementButton.IsEnabled = DatabaseBox.IsEnabled = false;
         StopButton.IsEnabled = true;
         _watch.Restart();
         _drainTimer.Start();
@@ -244,15 +298,15 @@ public partial class QueryDocument : UserControl, IDocument, IQuerySink
             _drainTimer.Stop();
             Drain();
             _watch.Stop();
-            RunButton.IsEnabled = DatabaseBox.IsEnabled = true;
+            RunButton.IsEnabled = RunStatementButton.IsEnabled = DatabaseBox.IsEnabled = true;
             StopButton.IsEnabled = false;
             _cts = null;
             cts.Dispose();
         }
-        await FinishAsync(sql, risk, summary);
+        await FinishAsync(sql, risk, summary, ranLines);
     }
 
-    private async Task FinishAsync(string sql, ScriptRisk risk, RunSummary summary)
+    private async Task FinishAsync(string sql, ScriptRisk risk, RunSummary summary, string ranLines)
     {
         if (_hiddenResults > 0) _messages.Add(new QueryMessage(MessageKind.Info, $"{_hiddenResults:N0} more result sets aren't shown. Only the first {MaxGrids} are displayed."));
         var time = summary.Elapsed.TotalMinutes >= 1 ? summary.Elapsed.ToString(@"h\:mm\:ss") : $"{summary.Elapsed.TotalSeconds:0.00} s";
@@ -260,7 +314,7 @@ public partial class QueryDocument : UserControl, IDocument, IQuerySink
         _messages.Add(new QueryMessage(summary.ErrorCount > 0 ? MessageKind.Error : MessageKind.Info, $"{outcome} in {time}"));
 
         var truncated = _grids.Any(g => g.IsTruncated);
-        StatusText.Text = $"{outcome}  |  {_rowCount:N0} row{(_rowCount == 1 ? "" : "s")}{(truncated ? $" (cut off at {AppServices.Settings.MaxRows:N0} per result)" : "")}  |  {time}";
+        StatusText.Text = $"{outcome}  |  {_rowCount:N0} row{(_rowCount == 1 ? "" : "s")}{(truncated ? $" (cut off at {AppServices.Settings.MaxRows:N0} per result)" : "")}  |  {time}{(ranLines.Length > 0 ? $"  |  {ranLines}" : "")}";
         StatusText.Foreground = (Brush)FindResource(summary.ErrorCount > 0 ? "DangerBrush" : truncated ? "WarningBrush" : "TextBrush");
         ResultTabs.SelectedItem = _grids.Count == 0 || summary.ErrorCount > 0 ? MessagesTab : ResultsTab;
         ExportButton.IsEnabled = _grids.Count > 0;
@@ -455,7 +509,8 @@ public partial class QueryDocument : UserControl, IDocument, IQuerySink
     private void OnKey(object sender, KeyEventArgs e)
     {
         var ctrl = Keyboard.Modifiers == ModifierKeys.Control;
-        if (e.Key == Key.F5 || (ctrl && e.Key == Key.Enter)) Run();
+        if (e.Key == Key.Enter && Keyboard.Modifiers == (ModifierKeys.Control | ModifierKeys.Shift)) RunStatement();
+        else if (e.Key == Key.F5 || (ctrl && e.Key == Key.Enter)) Run();
         else if (e.Key == Key.Escape && _cts != null && _completion == null) Stop();
         else if (ctrl && e.Key == Key.Space) ShowCompletion(force: true);
         else if (ctrl && e.Key == Key.OemQuestion) ToggleComment();

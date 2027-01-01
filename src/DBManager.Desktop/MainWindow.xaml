@@ -22,6 +22,9 @@
                 <Button x:Name="SaveButton" Style="{StaticResource HeaderButton}" Click="OnSave" ToolTip="Save (Ctrl+S)">
                     <StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource Icon}" Text="&#xE74E;" Margin="0,0,7,0" /><TextBlock Text="Save" /></StackPanel>
                 </Button>
+                <Button x:Name="SearchButton" Style="{StaticResource HeaderButton}" Click="OnSearch" ToolTip="Search a database (Ctrl+Shift+F)">
+                    <StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource Icon}" Text="&#xE721;" Margin="0,0,7,0" /><TextBlock Text="Search" /></StackPanel>
+                </Button>
                 <Button x:Name="HistoryButton" Style="{StaticResource HeaderButton}" Click="OnHistory" ToolTip="Queries you ran before">
                     <StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource Icon}" Text="&#xE81C;" Margin="0,0,7,0" /><TextBlock Text="History" /></StackPanel>
                 </Button>
